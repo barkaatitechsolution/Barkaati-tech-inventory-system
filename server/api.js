@@ -23,6 +23,12 @@ const dstr = (d) => {
   return String(d || "");
 };
 const monthKeyOf = (dateStr) => dateStr.slice(0, 7);
+const VOUCHER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const VOUCHER_CODE_RE = /^(?:\d{4}|[A-HJ-NP-Z2-9]{6})$/;
+const normalizeVoucherCode = (value) => String(value ?? "").trim().toUpperCase();
+const isValidVoucherCode = (value) => VOUCHER_CODE_RE.test(normalizeVoucherCode(value));
+const generateVoucherCode = () =>
+  Array.from({ length: 6 }, () => VOUCHER_CODE_ALPHABET[Math.floor(Math.random() * VOUCHER_CODE_ALPHABET.length)]).join("");
 // Date and time the way <input type="datetime-local"> wants it back:
 // "2026-10-21T18:30". A TIMESTAMP without a timezone is read back as the
 // wall-clock time it was written with, so the local getters give the same
@@ -3308,7 +3314,8 @@ router.post(
         let voucherMonth = monthKeyOf(todayStr);
 
         if (b.voucher_code) {
-          const code = String(b.voucher_code).trim();
+          const code = normalizeVoucherCode(b.voucher_code);
+          if (!isValidVoucherCode(code)) throw new Error("Invalid voucher code");
           const { rows: vr } = await client.query(
             `SELECT v.id, v.status, v.code, v.customer_name,
                     c.id AS campaign_id, c.name AS campaign_name,
@@ -3493,7 +3500,7 @@ router.post(
         if (issue) {
           let inserted = false;
           for (let attempt = 0; attempt < 20 && !inserted; attempt++) {
-            const code = String(Math.floor(Math.random() * 10000)).padStart(4, "0");
+            const code = generateVoucherCode();
             try {
               await client.query(
                 `INSERT INTO vouchers (campaign_id, code, status, bill_id, customer_name, sale_total, discount_type, discount_value, min_total)
@@ -7792,9 +7799,9 @@ router.post(
   router.get(
     "/vouchers/validate",
     h(async (req, res) => {
-      const code = String(req.query.code || "").trim();
-      if (!/^\d{4}$/.test(code)) {
-        return res.status(400).json({ valid: false, error: "Enter a valid 4-digit voucher code" });
+      const code = normalizeVoucherCode(req.query.code);
+      if (!isValidVoucherCode(code)) {
+        return res.status(400).json({ valid: false, error: "Enter a valid voucher code" });
       }
       const { rows } = await pool.query(
         `SELECT v.id, v.code, v.status, v.customer_name, v.sale_total, v.issued_at,
@@ -8013,7 +8020,7 @@ router.post(
 
         let inserted = null;
         for (let attempt = 0; attempt < 20 && !inserted; attempt++) {
-          const code = String(Math.floor(Math.random() * 10000)).padStart(4, "0");
+          const code = generateVoucherCode();
           try {
             const { rows } = await client.query(
               `INSERT INTO vouchers (campaign_id, code, status, bill_id, customer_name, customer_phone, is_manual, sale_total, discount_type, discount_value, min_total)

@@ -1,6 +1,8 @@
 import qrcode from "qrcode-generator";
 import { fmtMoney, fmtDateTime, fmtDate, fmtQty } from "./format.js";
 
+const voucherCodeClass = (code) => (String(code || "").length > 4 ? " long-code" : "");
+
 export function printReceipt(sale, items, storeInfo = {}) {
   const store = {
     name: storeInfo.name || "Royal Spicy Masala",
@@ -72,6 +74,7 @@ function voucherBillHTML(v) {
         .vchr .vchr-title { font-size: 11px; letter-spacing: 2px; text-transform: uppercase; font-weight: bold; }
         .vchr .vchr-value { font-size: 22px; font-weight: bold; margin: 4px 0 2px; }
         .vchr .vchr-code { font-size: 15px; font-weight: bold; letter-spacing: 4px; margin: 6px 0 2px; }
+        .vchr .vchr-code.long-code { font-size: 13px; letter-spacing: 2px; }
         .vchr .vchr-line { font-size: 11px; text-transform: uppercase; }
         .vchr .vchr-note { font-size: 10px; margin-top: 6px; opacity: 0.85; }
         @media print and (max-width: 80mm) {
@@ -79,6 +82,7 @@ function voucherBillHTML(v) {
           .vchr .vchr-title { font-size: 9px; letter-spacing: 2px; }
           .vchr .vchr-value { font-size: 24px; letter-spacing: 1px; }
           .vchr .vchr-code { font-size: 20px; letter-spacing: 7px; border: 1px dashed #000; border-radius: 3px; padding: 3px 2px; margin: 6px 0 4px; }
+          .vchr .vchr-code.long-code { font-size: 16px; letter-spacing: 3px; }
           .vchr .vchr-line { font-size: 9px; }
           .vchr .vchr-note { font-size: 8px; margin-top: 5px; line-height: 1.5; }
         }
@@ -86,7 +90,7 @@ function voucherBillHTML(v) {
       ${used ? `<div class="vchr-title">Voucher used ✓</div>` : `<div class="vchr-title">Congratulations — Discount Voucher</div>`}
       <div class="vchr-value">${valueLabel}</div>
       ${v.campaign_name ? `<div class="vchr-line">${esc(v.campaign_name)}</div>` : ""}
-      ${v.code ? `<div class="vchr-code">${esc(v.code)}</div>` : ""}
+      ${v.code ? `<div class="vchr-code${voucherCodeClass(v.code)}">${esc(v.code)}</div>` : ""}
       ${meta.length ? `<div class="vchr-line">${meta.join(" · ")}</div>` : ""}
     </div>`;
 }
@@ -123,7 +127,7 @@ function voucherBill58HTML(v) {
       <div class="v58-title">${used ? "Voucher used" : "Congratulations"}</div>
       <div class="v58-value">${escapeHTML(valueLabel)}</div>
       ${v.campaign_name ? `<div class="v58-campaign">${escapeHTML(v.campaign_name)}</div>` : ""}
-      ${v.code ? `<span class="v58-code">${escapeHTML(v.code)}</span>` : ""}
+      ${v.code ? `<span class="v58-code${voucherCodeClass(v.code)}">${escapeHTML(v.code)}</span>` : ""}
       ${meta.length ? `<div class="v58-line">${meta.join(" &middot; ")}</div>` : ""}
     </div>`;
 }
@@ -165,7 +169,7 @@ function buildVoucherCardsHTML(store, entries) {
           </div>
           <div class="vcard-value">${esc(valueLabel)}</div>
           <div class="vcard-campaign">${esc(e.campaign_name || "Offer")}</div>
-          <div class="vcard-code">${esc(e.code || "____")}</div>
+          <div class="vcard-code${voucherCodeClass(e.code)}">${esc(e.code || "____")}</div>
           <div class="vcard-meta">
             ${used ? `<div class="used-mark">✗ Used</div>` : ""}
             ${minTotal > 0 ? `<div>Minimum shopping: <b>${fmtMoney(minTotal)}</b></div>` : ""}
@@ -209,6 +213,7 @@ function buildVoucherCardsHTML(store, entries) {
   .vcard-value { margin-top: 10px; font-size: 30px; font-weight: 800; color: #b45309; }
   .vcard-campaign { margin-top: 2px; font-size: 13px; font-weight: 700; color: #334155; }
   .vcard-code { margin-top: 10px; font-size: 22px; font-weight: 800; letter-spacing: 6px; color: #0f172a; }
+  .vcard-code.long-code { font-size: 19px; letter-spacing: 3px; }
   .vcard-meta { margin-top: 8px; font-size: 11px; color: #475569; line-height: 1.7; }
   .used-mark { font-size: 11px; font-weight: 800; letter-spacing: 1px; color: #dc2626; text-transform: uppercase; }
   .vcard-foot { margin-top: 10px; border-top: 1px dashed #d88a2a; padding-top: 8px; font-size: 10px; color: #78350f; line-height: 1.6; }
@@ -590,6 +595,7 @@ function buildReceipt58HTML(store, sale, items) {
     font-weight: 900;
     letter-spacing: 8px;
   }
+  .v58-code.long-code { font-size: 17px; letter-spacing: 4px; }
   .v58-line { font-size: 8.5px; font-weight: 600; line-height: 1.5; }
   .v58-note { margin-top: 1mm; font-size: 8px; font-weight: 700; }
 
@@ -3052,7 +3058,7 @@ function buildVoucherSlipHTML(store, vouchers, meta) {
             <div class="amount">Rs ${amount || 0}</div>
             <div class="off">OFF</div>
           </div>
-          <div class="coupon-code">${escapeHTML(v.code || "—")}</div>
+          <div class="coupon-code${voucherCodeClass(v.code)}">${escapeHTML(v.code || "—")}</div>
           <div class="coupon-meta">
             <div>${escapeHTML(v.customer_name || customerName || "Valued Customer")}</div>
             ${validTxt ? `<div>${validTxt}</div>` : ""}
@@ -3098,6 +3104,7 @@ function buildVoucherSlipHTML(store, vouchers, meta) {
   .amount { font-size: 30px; font-weight: 800; color: #b45309; }
   .off { font-size: 13px; font-weight: 800; letter-spacing: 2px; color: #d97706; }
   .coupon-code { margin-top: 8px; font-size: 16px; font-weight: 800; letter-spacing: 2px; color: #0f172a; }
+  .coupon-code.long-code { font-size: 14px; letter-spacing: 1px; }
   .coupon-meta { margin-top: 8px; font-size: 11.5px; color: #475569; line-height: 1.6; }
   .coupon-meta strong { color: #0f172a; }
   .cutout { position: absolute; top: 50%; width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 1.5px solid #d97706; }

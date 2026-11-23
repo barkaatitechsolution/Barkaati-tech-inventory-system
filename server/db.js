@@ -594,7 +594,7 @@ CREATE TABLE IF NOT EXISTS voucher_campaigns (
 CREATE TABLE IF NOT EXISTS vouchers (
   id SERIAL PRIMARY KEY,
   campaign_id INTEGER NOT NULL REFERENCES voucher_campaigns(id) ON DELETE CASCADE,
-  code VARCHAR(4) NOT NULL UNIQUE,
+  code VARCHAR(6) NOT NULL UNIQUE,
   status VARCHAR(12) NOT NULL DEFAULT 'issued',
   bill_id INTEGER REFERENCES sales(id) ON DELETE SET NULL,
   customer_name VARCHAR(120),
@@ -614,7 +614,7 @@ BEGIN
     CREATE TABLE IF NOT EXISTS vouchers (
       id SERIAL PRIMARY KEY,
       campaign_id INTEGER NOT NULL REFERENCES voucher_campaigns(id) ON DELETE CASCADE,
-      code VARCHAR(4) NOT NULL UNIQUE,
+      code VARCHAR(6) NOT NULL UNIQUE,
       status VARCHAR(12) NOT NULL DEFAULT 'issued',
       bill_id INTEGER REFERENCES sales(id) ON DELETE SET NULL,
       customer_name VARCHAR(120),
@@ -1674,6 +1674,17 @@ async function migrateWeightBarcodes() {
   await pool.query("DROP TABLE product_weight_barcodes");
 }
 
+async function migrateVoucherCodeLength() {
+  const { rows } = await pool.query(
+    `SELECT character_maximum_length
+       FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'vouchers' AND column_name = 'code'`
+  );
+  if (Number(rows[0]?.character_maximum_length) < 6) {
+    await pool.query("ALTER TABLE vouchers ALTER COLUMN code TYPE VARCHAR(6)");
+  }
+}
+
 async function migrateSaleLineTotals() {
   const marker = "sale_line_totals_backfill_v1";
   const { rows: done } = await pool.query("SELECT 1 FROM app_migrations WHERE name = $1", [marker]);
@@ -1695,6 +1706,7 @@ async function migrateSaleLineTotals() {
 export async function initSchema({ reset = false } = {}) {
   if (reset) await pool.query(DROP_TABLES);
   await pool.query(SCHEMA);
+  await migrateVoucherCodeLength();
   await migrateSaleLineTotals();
   await migrateWeightBarcodes();
   await migrateLegacyTimestampZone();

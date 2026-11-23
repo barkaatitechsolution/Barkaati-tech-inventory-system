@@ -18,6 +18,11 @@ const num = (v) => {
 };
 const round2 = (v) => Math.round((num(v) + Number.EPSILON) * 100) / 100;
 const bool = (v) => (v === true || v === 1 || v === "1" || v === "true" ? 1 : 0);
+const VOUCHER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const VOUCHER_CODE_RE = /^(?:\d{4}|[A-HJ-NP-Z2-9]{6})$/;
+const normalizeVoucherCode = (value) => String(value ?? "").trim().toUpperCase();
+const generateVoucherCode = () =>
+  Array.from({ length: 6 }, () => VOUCHER_CODE_ALPHABET[Math.floor(Math.random() * VOUCHER_CODE_ALPHABET.length)]).join("");
 
 export function bustCache() {}
 export function onPeerChange() {
@@ -2639,7 +2644,7 @@ async function createVoucher(data = {}) {
   if (!customerName) throw new Error("Enter the customer name");
   const months = Math.max(1, Number(campaign.months) || 1);
   for (let attempt = 0; attempt < 40; attempt += 1) {
-    const code = String(Math.floor(Math.random() * 10000)).padStart(4, "0");
+    const code = generateVoucherCode();
     const hit = await queryOne("SELECT 1 AS hit FROM vouchers WHERE code = ? LIMIT 1", [code]);
     if (hit) continue;
     const res = await run(
@@ -2669,8 +2674,8 @@ async function createVoucher(data = {}) {
 }
 
 async function validateVoucher(code, total) {
-  const value = String(code || "").trim();
-  if (!/^\d{4}$/.test(value)) return { valid: false, error: "Enter a valid 4-digit voucher code" };
+  const value = normalizeVoucherCode(code);
+  if (!VOUCHER_CODE_RE.test(value)) return { valid: false, error: "Enter a valid voucher code" };
   const row = await queryOne(
     `SELECT v.*, COALESCE(c.name, v.campaign_name) AS campaign_name
      FROM vouchers v LEFT JOIN voucher_campaigns c ON c.id = v.campaign_id

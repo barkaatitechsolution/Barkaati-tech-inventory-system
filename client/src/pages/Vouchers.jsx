@@ -492,7 +492,7 @@ export default function Vouchers() {
           <div>
             <p className="font-bold text-slate-900">Voucher Buildings</p>
             <p className="text-xs text-slate-500">
-              Build a voucher, pick an offer period — the first customers who buy get a 4-digit code printed on their bill, usable once every month
+              Build a voucher, pick an offer period — the first customers who buy get a 6-character code printed on their bill, usable once every month
             </p>
           </div>
         </div>
@@ -1119,7 +1119,7 @@ export default function Vouchers() {
               <>until <span className="font-bold">{form.end}</span></>
             ) : (
               <>anytime</>
-            )}. The highest qualifying offer is issued. Each code is unique (4 digits) and
+            )}. The highest qualifying offer is issued. Each code is unique (6 characters) and
             can be used <span className="font-bold">once every month</span> for the next <span className="font-bold">{form.months || 5} months</span>.
           </div>
         </div>

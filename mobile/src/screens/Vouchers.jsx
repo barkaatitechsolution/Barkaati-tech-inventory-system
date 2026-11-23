@@ -217,7 +217,7 @@ export default function Vouchers() {
               {voucherRows.map((v) => (
                 <Card key={v.id} className="p-3">
                   <div className="flex items-center gap-3">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-fuchsia-50 font-mono text-xs font-bold text-fuchsia-700">
+                    <div className="flex h-10 min-w-[3.75rem] items-center justify-center rounded-xl bg-fuchsia-50 px-2 font-mono text-[11px] font-bold text-fuchsia-700">
                       {v.code}
                     </div>
                     <div className="min-w-0 flex-1">

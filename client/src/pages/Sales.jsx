@@ -22,6 +22,12 @@ import { buildSaleWhatsAppText, sendWhatsApp } from "../lib/whatsapp.js";
 import { useFormDraft, useDraftReopen } from "../lib/formDraft.js";
 
 const PAGE_SIZE = 20;
+const VOUCHER_CODE_RE = /^(?:\d{4}|[A-HJ-NP-Z2-9]{6})$/;
+const normalizeVoucherCode = (value) => String(value ?? "").trim().toUpperCase();
+const cleanVoucherCode = (value) => {
+  const code = normalizeVoucherCode(value).replace(/[^0-9A-HJ-NP-Z]/g, "").slice(0, 6);
+  return code.length === 6 ? code.replace(/[01]/g, "") : code;
+};
 
 const METHODS = [
   { value: "cash", label: "Cash" },
@@ -1595,9 +1601,9 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
   };
 
   const applyVoucher = async () => {
-    const code = voucherCode.trim();
-    if (!/^\d{4}$/.test(code)) {
-      setVoucherErr("Enter the 4-digit code");
+    const code = normalizeVoucherCode(voucherCode);
+    if (!VOUCHER_CODE_RE.test(code)) {
+      setVoucherErr("Enter the voucher code");
       setVoucherApp(null);
       return;
     }
@@ -2121,10 +2127,13 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
               <div className="flex flex-1 items-center gap-2">
                 <input
                   value={voucherCode}
-                  onChange={(e) => setVoucherCode(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  onChange={(e) => setVoucherCode(cleanVoucherCode(e.target.value))}
                   onKeyDown={(e) => e.key === "Enter" && applyVoucher()}
-                  inputMode="numeric"
-                  placeholder="Enter 4-digit voucher code from bill"
+                  inputMode="text"
+                  maxLength={6}
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  placeholder="Enter voucher code from bill"
                   className="w-full max-w-xs flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm tracking-[0.4em] outline-none transition focus:border-indigo-400"
                 />
                 <Button type="button" variant="soft" onClick={applyVoucher} disabled={checking}>
