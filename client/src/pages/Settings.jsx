@@ -10,13 +10,15 @@ import { printSalesCommandLabelOnLaptop } from "../lib/printRemote.js";
 import { useFormDraft } from "../lib/formDraft.js";
 import { api } from "../api.js";
 
-function download(url, filename) {
+function saveBlob(blob, filename) {
+  const href = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = url;
+  a.href = href;
   a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
+  URL.revokeObjectURL(href);
 }
 
 function todayString() {
@@ -141,6 +143,8 @@ export default function Settings() {
   const [syncBusy, setSyncBusy] = useState("");
   const [syncError, setSyncError] = useState("");
   const [syncLoaded, setSyncLoaded] = useState(false);
+  const [backupBusy, setBackupBusy] = useState("");
+  const [backupErr, setBackupErr] = useState("");
   const groupedConflicts = useMemo(() => groupConflicts(syncConflicts), [syncConflicts]);
   const fileRef = useRef(null);
   const savedTimer = useRef(null);
@@ -364,6 +368,34 @@ export default function Settings() {
     setPreviewError(null);
     setError(null);
     setDone(null);
+  };
+
+  const downloadBackup = async (kind) => {
+    const isSql = kind === "sql";
+    const url = isSql ? "/api/backup/sql" : "/api/backup/excel";
+    const name = isSql
+      ? `storemanager-backup-${todayString()}.sql`
+      : `storemanager-data-${todayString()}.zip`;
+    setBackupErr("");
+    setBackupBusy(kind);
+    try {
+      const res = await fetch(url, { credentials: "same-origin" });
+      if (!res.ok) {
+        let msg = `Download failed (${res.status})`;
+        try {
+          const data = await res.json();
+          if (data?.error) msg = data.error;
+        } catch {}
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      if (!blob.size) throw new Error("Backup file was empty");
+      saveBlob(blob, name);
+    } catch (e) {
+      setBackupErr(e.message || "Backup download failed");
+    } finally {
+      setBackupBusy("");
+    }
   };
 
   // Reading the file server-side first lets the user see what is in it, and
@@ -1017,13 +1049,14 @@ export default function Settings() {
             is a ZIP of one spreadsheet per table for easy viewing.
           </p>
           <div className="flex flex-col gap-3 sm:flex-row">
-            <Button type="button" variant="soft" onClick={() => download("/api/backup/sql", `storemanager-backup-${todayString()}.sql`)}>
-              <FileDown className="h-4 w-4" /> Download SQL backup
+            <Button type="button" variant="soft" disabled={!!backupBusy} onClick={() => downloadBackup("sql")}>
+              <FileDown className="h-4 w-4" /> {backupBusy === "sql" ? "Preparing SQL backup…" : "Download SQL backup"}
             </Button>
-            <Button type="button" variant="ghost" onClick={() => download("/api/backup/excel", `storemanager-data-${todayString()}.zip`)}>
-              <FileSpreadsheet className="h-4 w-4" /> Download Excel backup
+            <Button type="button" variant="ghost" disabled={!!backupBusy} onClick={() => downloadBackup("excel")}>
+              <FileSpreadsheet className="h-4 w-4" /> {backupBusy === "excel" ? "Preparing Excel backup…" : "Download Excel backup"}
             </Button>
           </div>
+          {backupErr && <p className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">{backupErr}</p>}
           <p className="text-[11px] text-slate-400">
             Backups are generated live from the database and include every table (products, customers, suppliers,
             sales, expenses, assets, purchases and more).
