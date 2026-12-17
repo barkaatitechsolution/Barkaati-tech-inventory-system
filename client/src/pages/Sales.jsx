@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDebouncedState } from "../lib/useDebounced.js";
-import { Plus, Search, ShoppingCart, Eye, Pencil, Trash2, CreditCard, X, Printer, Minus, FileSpreadsheet, FileText, MessageCircle, Ticket, BadgeCheck, RotateCcw, ChevronDown, Award, Coins, Gift } from "lucide-react";
+import { Plus, Search, ShoppingCart, Eye, Pencil, Trash2, CreditCard, X, Printer, Minus, FileSpreadsheet, FileText, MessageCircle, Ticket, BadgeCheck, RotateCcw, ChevronDown, ChevronLeft, ChevronRight, Award, Coins, Gift, Package } from "lucide-react";
 import { api } from "../api.js";
 import Card from "../components/Card.jsx";
 import Modal from "../components/Modal.jsx";
@@ -1227,6 +1227,8 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
   const submittingRef = useRef(false);
   const customerScanRef = useRef(null);
   const modalScrollRef = useRef(null);
+  const itemsTrackRef = useRef(null);
+  const itemCardRefs = useRef([]);
   const [pointsOpen, setPointsOpen] = useState(false);
   const [pointsInfo, setPointsInfo] = useState(null);
   const [pointsLoading, setPointsLoading] = useState(false);
@@ -2038,6 +2040,18 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
     onScan: handleBillScan
   });
 
+  useEffect(() => {
+    if (activeLine == null) return;
+    const el = itemCardRefs.current[activeLine];
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+  }, [activeLine, items.length]);
+
+  const scrollItems = (dir) => {
+    const el = itemsTrackRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(280, Math.floor(el.clientWidth * 0.82)), behavior: "smooth" });
+  };
+
   const renderProductCell = (it, idx) => {
     if (isCustomItem(it)) {
       return (
@@ -2573,61 +2587,57 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
               <p className="mt-0.5 text-xs text-slate-400">Search above and pick a product to start billing.</p>
             </div>
           ) : (
-            <>
-              <div className="hidden overflow-hidden rounded-2xl border border-slate-200 md:block">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-100 bg-slate-50 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                      <th className="px-3 py-2.5">Product</th>
-                      <th className="px-3 py-2.5">Qty</th>
-                      <th className="w-40 px-3 py-2.5">Unit</th>
-                      <th className="px-3 py-2.5 text-right">MRP</th>
-                      <th className="px-3 py-2.5 text-right">Rate</th>
-                      <th className="px-3 py-2.5 text-right">Amount</th>
-                      <th className="w-12 px-2 py-2.5" />
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {items.map((it, idx) => {
-                      const p = getProduct(it.product_id);
-                      const overStock = p && it.product_id && Number(it.qty) > availableOf(it);
-                      return (
-                        <tr
-                          key={idx}
-                          onClick={() => setActiveLine(idx)}
-                          className={`${activeLine === idx ? "bg-indigo-50/70" : overStock ? "bg-amber-50/50" : ""} cursor-pointer`}
-                        >
-                          <td className="px-3 py-2 align-top">
-                            <div className="flex items-start gap-2">
-                              <span className="mt-2 w-5 shrink-0 text-center text-xs font-semibold text-slate-300">{idx + 1}</span>
-                              <div className="min-w-0 flex-1">{renderProductCell(it, idx)}</div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  Added items <span className="ml-1 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">{items.length}</span>
+                </p>
+                <div className="flex items-center gap-1">
+                  <button type="button" onClick={() => scrollItems(-1)} className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 transition hover:bg-slate-50 hover:text-slate-700" aria-label="Previous item">
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <button type="button" onClick={() => scrollItems(1)} className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 transition hover:bg-slate-50 hover:text-slate-700" aria-label="Next item">
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div ref={itemsTrackRef} className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory scroll-smooth [scrollbar-width:thin]">
+                {items.map((it, idx) => {
+                  const p = getProduct(it.product_id);
+                  const overStock = p && it.product_id && Number(it.qty) > availableOf(it);
+                  const custom = isCustomItem(it);
+                  const img = !custom ? (p?.image_url || p?.image || p?.thumbnail_url || "") : "";
+                  const title = custom ? (it.name || "Custom item") : (p?.name || "Select product");
+                  return (
+                    <div
+                      key={idx}
+                      ref={(el) => { itemCardRefs.current[idx] = el; }}
+                      onClick={() => setActiveLine(idx)}
+                      className={`w-[292px] shrink-0 snap-center cursor-pointer rounded-2xl border p-3 shadow-sm transition sm:w-[340px] ${
+                        activeLine === idx
+                          ? "border-indigo-300 bg-indigo-50/60 ring-1 ring-indigo-200"
+                          : overStock
+                            ? "border-amber-200 bg-amber-50/40"
+                            : "border-slate-200 bg-white hover:border-slate-300"
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 text-slate-400">
+                          {img ? (
+                            <img src={img} alt="" className="h-full w-full object-cover" loading="lazy" />
+                          ) : custom ? (
+                            <span className="text-[10px] font-bold uppercase tracking-wide text-amber-600">Ad-hoc</span>
+                          ) : (
+                            <Package className="h-5 w-5" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Item {idx + 1}</p>
+                              <p className="truncate text-sm font-semibold text-slate-800" title={title}>{title}</p>
                             </div>
-                          </td>
-                          <td className="px-3 py-2 align-top">{renderQty(it, idx)}</td>
-                          <td className="px-3 py-2 align-top">
-                            {isCustomItem(it) ? (
-                              <Input value={it.unit || ""} disabled={itemsLocked} onChange={(e) => updateItem(idx, "unit", e.target.value)} placeholder="Unit" className="!py-2" />
-                            ) : (
-                              <SearchableSelect
-                                value={it.sale_unit_id}
-                                onChange={(e) => updateItem(idx, "sale_unit_id", e.target.value)}
-                                options={[{ value: "", label: "Unit" }, ...units.map((u) => ({ value: u.id, label: u.short_name }))]}
-                                placeholder="Unit"
-                                searchPlaceholder="Search units..."
-                                disabled={itemsLocked}
-                              />
-                            )}
-                          </td>
-                          <td className="px-3 py-2 text-right align-top">
-                            {marketOf(it) > 0 ? (
-                              <span className="text-slate-400">{fmtMoney(marketOf(it))}</span>
-                            ) : (
-                              <span className="text-slate-300">—</span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2 text-right align-top">{renderRate(it, idx)}</td>
-                          <td className="px-3 py-2 text-right align-top">{renderAmount(it, idx)}</td>
-                          <td className="px-2 py-2 align-top">
                             <button
                               type="button"
                               onClick={(e) => {
@@ -2635,70 +2645,46 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
                                 removeItem(idx);
                               }}
                               disabled={itemsLocked}
-                              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-500 disabled:opacity-40"
+                              className="shrink-0 rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-500 disabled:opacity-40"
                               aria-label="Remove item"
                             >
                               <X className="h-4 w-4" />
                             </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                          </div>
+                          {custom && <span className="mt-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-700">Bill-only</span>}
+                        </div>
+                      </div>
 
-              <div className="space-y-3 md:hidden">
-                {items.map((it, idx) => {
-                  const p = getProduct(it.product_id);
-                  const overStock = p && it.product_id && Number(it.qty) > availableOf(it);
-                  return (
-                    <div
-                      key={idx}
-                      onClick={() => setActiveLine(idx)}
-                      className={`cursor-pointer rounded-2xl border p-3 shadow-sm ${
-                        activeLine === idx
-                          ? "border-indigo-300 bg-indigo-50/60"
-                          : overStock
-                            ? "border-amber-200 bg-amber-50/50"
-                            : "border-slate-200 bg-white"
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">{renderProductCell(it, idx)}</div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            removeItem(idx);
-                          }}
-                          disabled={itemsLocked}
-                          className="shrink-0 rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-500 disabled:opacity-40"
-                          aria-label="Remove item"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
+                      <div className="mt-3">{renderProductCell(it, idx)}</div>
+
+                      <div className="mt-3 grid grid-cols-2 gap-2">
+                        <div>
+                          <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-400">Qty</span>
+                          {renderQty(it, idx)}
+                        </div>
+                        <div>
+                          <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-400">Unit</span>
+                          {custom ? (
+                            <Input value={it.unit || ""} disabled={itemsLocked} onChange={(e) => updateItem(idx, "unit", e.target.value)} placeholder="Unit" className="!py-2" />
+                          ) : (
+                            <SearchableSelect
+                              value={it.sale_unit_id}
+                              onChange={(e) => updateItem(idx, "sale_unit_id", e.target.value)}
+                              options={[{ value: "", label: "Unit" }, ...units.map((u) => ({ value: u.id, label: u.short_name }))]}
+                              placeholder="Unit"
+                              searchPlaceholder="Search units..."
+                              disabled={itemsLocked}
+                            />
+                          )}
+                        </div>
                       </div>
-                      <div className="mt-3 flex items-center justify-between gap-3">
-                        {renderQty(it, idx)}
-                        {isCustomItem(it) ? (
-                          <Input value={it.unit || ""} disabled={itemsLocked} onChange={(e) => updateItem(idx, "unit", e.target.value)} placeholder="Unit" className="!py-2 w-28" />
-                        ) : (
-                          <SearchableSelect
-                            value={it.sale_unit_id}
-                            onChange={(e) => updateItem(idx, "sale_unit_id", e.target.value)}
-                            options={[{ value: "", label: "Unit" }, ...units.map((u) => ({ value: u.id, label: u.short_name }))]}
-                            placeholder="Unit"
-                            searchPlaceholder="Search units..."
-                            className="w-32"
-                            disabled={itemsLocked}
-                          />
-                        )}
-                      </div>
-                      <div className="mt-2 flex items-start justify-between gap-3">
-                        <div className="min-w-0 flex-1 text-xs">
-                          {p && marketOf(it) > 0 && (
-                            <span className="text-slate-400">MRP: <span className="font-semibold text-slate-600">{fmtMoney(marketOf(it))}</span></span>
+
+                      <div className="mt-3 flex items-end justify-between gap-3 border-t border-slate-100 pt-3">
+                        <div className="min-w-0 text-xs">
+                          {p && marketOf(it) > 0 ? (
+                            <span className="text-slate-400">MRP <span className="font-semibold text-slate-600">{fmtMoney(marketOf(it))}</span></span>
+                          ) : (
+                            <span className="text-slate-300">MRP —</span>
                           )}
                         </div>
                         <div className="flex items-start gap-3">
@@ -2716,7 +2702,7 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
                   );
                 })}
               </div>
-            </>
+            </div>
           )}
         </div>
 

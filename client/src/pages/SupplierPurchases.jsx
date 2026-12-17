@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDebouncedState } from "../lib/useDebounced.js";
-import { Plus, Search, Trash2, Receipt, Eye, X, ChevronDown, FileDown, Check, Wallet, Paperclip, Pencil } from "lucide-react";
+import { Plus, Search, Trash2, Receipt, Eye, X, ChevronDown, ChevronLeft, ChevronRight, FileDown, Check, Wallet, Paperclip, Pencil, Package } from "lucide-react";
 import { api } from "../api.js";
 import Card from "../components/Card.jsx";
 import Modal from "../components/Modal.jsx";
@@ -767,6 +767,14 @@ function NewPurchaseModal({ suppliers, products, units, items, onSave, onClose, 
   const [remoteProducts, setRemoteProducts] = useState([]);
   const [processingImages, setProcessingImages] = useState(false);
   const [error, setError] = useState(null);
+  const [activeLine, setActiveLine] = useState(0);
+  const itemsTrackRef = useRef(null);
+  const itemCardRefs = useRef([]);
+
+  useEffect(() => {
+    const el = itemCardRefs.current[activeLine];
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+  }, [activeLine, lineItems.length]);
 
   const allProducts = useMemo(() => {
     const seen = new Set();
@@ -820,9 +828,13 @@ function NewPurchaseModal({ suppliers, products, units, items, onSave, onClose, 
     return m;
   }, [units]);
 
-  const addItem = () => setLineItems((prev) => [{ ...EMPTY_ITEM }, ...prev]);
+  const addItem = () => {
+    setActiveLine(0);
+    setLineItems((prev) => [{ ...EMPTY_ITEM }, ...prev]);
+  };
   const removeItem = (idx) => {
     if (lineItems.length === 1) return;
+    setActiveLine((prev) => (prev === idx ? 0 : prev > idx ? prev - 1 : prev));
     setLineItems(lineItems.filter((_, i) => i !== idx));
   };
   const updateItem = (idx, field, val) => {
@@ -843,6 +855,7 @@ function NewPurchaseModal({ suppliers, products, units, items, onSave, onClose, 
       }
       setLineItems((prev) => {
         const existing = prev.findIndex((it) => String(it.product_id) === String(prod.id));
+        setActiveLine(existing >= 0 ? existing : 0);
         if (existing >= 0) {
           const next = [...prev];
           next[existing] = {
@@ -975,6 +988,18 @@ function NewPurchaseModal({ suppliers, products, units, items, onSave, onClose, 
 
   const unitOptions = units.map((u) => ({ value: u.id, label: `${u.short_name} — ${u.name}` }));
 
+  const scrollItems = (dir) => {
+    const el = itemsTrackRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(320, Math.floor(el.clientWidth * 0.82)), behavior: "smooth" });
+  };
+
+  const lineProduct = (it) => allProducts.find((p) => String(p.id) === String(it.product_id));
+  const lineImage = (it) => {
+    const p = lineProduct(it);
+    return p?.images?.[0]?.url || p?.image_url || p?.image || p?.thumbnail_url || "";
+  };
+
   return (
     <Modal
       open
@@ -1100,11 +1125,22 @@ function NewPurchaseModal({ suppliers, products, units, items, onSave, onClose, 
         </div>
 
         <div className="space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-            <p className="text-sm font-semibold text-slate-700">Line Items</p>
-            <Button type="button" variant="ghost" onClick={addItem} className="!px-2 !py-1 text-xs">
-              <Plus className="h-3 w-3" /> Add item
-            </Button>
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+            <p className="text-sm font-semibold text-slate-700">
+              Line Items
+              <span className="ml-1.5 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">{lineItems.length}</span>
+            </p>
+            <div className="flex items-center gap-1">
+              <button type="button" onClick={() => scrollItems(-1)} className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 transition hover:bg-slate-50 hover:text-slate-700" aria-label="Previous item">
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <button type="button" onClick={() => scrollItems(1)} className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 transition hover:bg-slate-50 hover:text-slate-700" aria-label="Next item">
+                <ChevronRight className="h-4 w-4" />
+              </button>
+              <Button type="button" variant="ghost" onClick={addItem} className="!px-2 !py-1 text-xs">
+                <Plus className="h-3 w-3" /> Add item
+              </Button>
+            </div>
           </div>
           <div className="rounded-2xl border border-indigo-100 bg-indigo-50/40 p-3">
             <BarcodeScanInput
@@ -1112,20 +1148,39 @@ function NewPurchaseModal({ suppliers, products, units, items, onSave, onClose, 
               placeholder="Scan a product barcode to add a purchase line…"
             />
           </div>
-          {lineItems.map((it, idx) => {
+          <div ref={itemsTrackRef} className="flex gap-3 overflow-x-auto pb-2 snap-x snap-mandatory scroll-smooth [scrollbar-width:thin]">
+            {lineItems.map((it, idx) => {
             const totalQty = totalQtyOf(it);
             const profit = lineProfit(it);
             const margin = lineMargin(it);
             return (
-              <div key={idx} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-                <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-4 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-indigo-600 text-[11px] font-bold text-white">
-                      {idx + 1}
-                    </span>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Line item</p>
+              <div
+                key={idx}
+                ref={(el) => { itemCardRefs.current[idx] = el; }}
+                onClick={() => setActiveLine(idx)}
+                className={`w-[318px] shrink-0 snap-center cursor-pointer overflow-hidden rounded-2xl border shadow-sm transition sm:w-[420px] ${
+                  activeLine === idx
+                    ? "border-indigo-300 bg-indigo-50/40 ring-1 ring-indigo-200"
+                    : "border-slate-200 bg-white hover:border-slate-300"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-3 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-400">
+                      {lineImage(it) ? (
+                        <img src={lineImage(it)} alt="" className="h-full w-full object-cover" loading="lazy" />
+                      ) : (
+                        <Package className="h-4 w-4" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Line item {idx + 1}</p>
+                      <p className="truncate text-sm font-semibold text-slate-700" title={it.item_name || lineProduct(it)?.name || ""}>
+                        {it.item_name || lineProduct(it)?.name || "Select product"}
+                      </p>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-2">
                     {Number(it.selling_price) > 0 && (
                       <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold ${profit >= 0 ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-600"}`}>
                         {profit >= 0 ? "+" : ""}{fmtMoney(profit)} · {margin.toFixed(1)}%
@@ -1144,8 +1199,8 @@ function NewPurchaseModal({ suppliers, products, units, items, onSave, onClose, 
                   </div>
                 </div>
 
-                <div className="space-y-4 p-4">
-                  <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-3 p-3">
+                  <div className="grid grid-cols-1 gap-3">
                     <Field label="Product" required>
                       <SearchableSelect
                         value={it.product_id}
@@ -1178,7 +1233,7 @@ function NewPurchaseModal({ suppliers, products, units, items, onSave, onClose, 
                     </Field>
                   </div>
 
-                  <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-2 gap-3">
                     <Field label="Unit">
                       <SearchableSelect
                         value={it.unit_id}
@@ -1208,7 +1263,7 @@ function NewPurchaseModal({ suppliers, products, units, items, onSave, onClose, 
                     <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
                       Quantity & pricing
                     </p>
-                    <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+                    <div className="grid grid-cols-2 gap-3">
                       <Field label="Pack quantity">
                         <Input
                           type="number"
@@ -1263,7 +1318,7 @@ function NewPurchaseModal({ suppliers, products, units, items, onSave, onClose, 
                     </div>
                   </div>
 
-                  <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-3">
                     <Field label="Discount">
                       <Input
                         type="number"
@@ -1276,7 +1331,7 @@ function NewPurchaseModal({ suppliers, products, units, items, onSave, onClose, 
                     </Field>
                   </div>
 
-                  <div className="grid gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-xs sm:grid-cols-4 sm:items-center">
+                  <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-xs sm:items-center">
                     <div>
                       <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Total qty</p>
                       <p className="font-semibold text-slate-700">
@@ -1302,7 +1357,8 @@ function NewPurchaseModal({ suppliers, products, units, items, onSave, onClose, 
                 </div>
               </div>
             );
-          })}
+            })}
+          </div>
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">

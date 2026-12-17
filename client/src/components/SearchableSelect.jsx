@@ -23,10 +23,12 @@ export default function SearchableSelect({
   const [activeIndex, setActiveIndex] = useState(-1);
   const [remoteOptions, setRemoteOptions] = useState([]);
   const [remoteLoading, setRemoteLoading] = useState(false);
+  const [dropdownStyle, setDropdownStyle] = useState(null);
   const loadOptionsRef = useRef(loadOptions);
   loadOptionsRef.current = loadOptions;
   const hasLoader = !!loadOptions;
   const containerRef = useRef(null);
+  const dropdownRef = useRef(null);
   const searchRef = useRef(null);
   const listRef = useRef(null);
 
@@ -107,9 +109,9 @@ export default function SearchableSelect({
 
   useEffect(() => {
     const handleClickOutside = (e) => {
-      if (containerRef.current && !containerRef.current.contains(e.target)) {
-        setOpen(false);
-      }
+      const inTrigger = containerRef.current?.contains(e.target);
+      const inDropdown = dropdownRef.current?.contains(e.target);
+      if (!inTrigger && !inDropdown) setOpen(false);
     };
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
@@ -121,6 +123,40 @@ export default function SearchableSelect({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
+
+  useEffect(() => {
+    if (!open) {
+      setDropdownStyle(null);
+      return undefined;
+    }
+    const update = () => {
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const viewportH = window.innerHeight || 0;
+      const spaceBelow = viewportH - rect.bottom;
+      const spaceAbove = rect.top;
+      const openUp = spaceBelow < 260 && spaceAbove > spaceBelow;
+      const maxH = Math.max(160, Math.min(320, (openUp ? spaceAbove : spaceBelow) - 12));
+      setDropdownStyle({
+        position: "fixed",
+        left: rect.left,
+        width: rect.width,
+        zIndex: 1000,
+        ...(openUp
+          ? { bottom: Math.max(8, viewportH - rect.top + 4), top: "auto" }
+          : { top: rect.bottom + 4, bottom: "auto" }),
+        maxHeight: maxH
+      });
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [open, filtered.length, remoteLoading]);
 
   const handleSelect = (optVal) => {
     const strVal = String(optVal);
@@ -183,7 +219,15 @@ export default function SearchableSelect({
       </button>
 
       {open && (
-        <div className="absolute z-50 mt-1 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+        <div
+          ref={dropdownRef}
+          style={dropdownStyle || undefined}
+          className={
+            dropdownStyle
+              ? "z-[1000] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl"
+              : "absolute z-50 mt-1 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl"
+          }
+        >
           <div className="border-b border-slate-100 p-2">
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -213,7 +257,7 @@ export default function SearchableSelect({
             </div>
           </div>
 
-          <div ref={listRef} className="max-h-60 overflow-y-auto scrollbar-thin">
+          <div ref={listRef} className="overflow-y-auto scrollbar-thin" style={{ maxHeight: dropdownStyle?.maxHeight ? Math.max(120, dropdownStyle.maxHeight - 52) : 240 }}>
             {remoteLoading && filtered.length === 0 ? (
               <div className="px-3 py-4 text-center text-sm text-slate-400">{loadingLabel}</div>
             ) : filtered.length === 0 ? (
