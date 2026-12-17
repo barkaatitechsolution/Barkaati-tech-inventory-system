@@ -4,7 +4,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { streamSqlBackup, streamExcelBackup, readBackupFile, backupSummary, importSqlBackup, tablesReferencingMissing } from "./backup.js";
-import { receipt58HTML } from "../client/src/lib/receipt.js";
+import { receipt58HTML, buildCustomerPaymentReceipt58HTML, buildStockReport58HTML } from "../client/src/lib/receipt.js";
 import { printReceipt58 as printReceiptOnPrinter, printerName } from "./print.js";
 import { barcodeLabelsHTML, customerLabelsHTML } from "./barcode.js";
 import { monthAccrual, payrollFor, ledgerFor, RANKS, PAYMENT_TYPES, DAY_FRACTION } from "./payroll.js";
@@ -371,6 +371,42 @@ async function resetOversoldAllowance(client, productId) {
   );
 }
 
+function normalizeCustomSaleItem(it) {
+  if (!it || it.custom !== true) return null;
+  const name = String(it.name ?? it.product_name ?? "").trim().slice(0, 300);
+  if (!name) throw new Error("Custom item name is required");
+  const qty = Math.round((Number(it.qty) || 0) * 1000000) / 1000000;
+  if (!Number.isFinite(qty) || qty <= 0) {
+    throw new Error("Custom item quantity must be greater than 0");
+  }
+  const rate = Number(it.rate ?? it.unit_price ?? 0);
+  if (!Number.isFinite(rate) || rate < 0) throw new Error("Custom item rate must be 0 or more");
+  const unitPrice = Math.round(rate * 100) / 100;
+  const profitRaw = it.profit ?? it.profit_per_unit ?? it.unit_profit ?? 0;
+  const profitPerUnit = Number.isFinite(Number(profitRaw)) ? Math.round(Number(profitRaw) * 100) / 100 : 0;
+  const lineProfit = Math.round(profitPerUnit * qty * 100) / 100;
+  return {
+    custom: true,
+    product_id: null,
+    product_pack_id: null,
+    product_name: name,
+    unit_name: String(it.unit ?? it.unit_name ?? "").trim().slice(0, 20),
+    qty,
+    unit_price: unitPrice,
+    market_price: 0,
+    unit_id: null,
+    sale_unit_id: null,
+    conversion_factor: 1,
+    purchase_price: Math.round((unitPrice - profitPerUnit) * 100) / 100,
+    profit: lineProfit,
+    hsn_code: null,
+    tax: 0,
+    tax_amt: 0,
+    line_total: Math.round(unitPrice * qty * 100) / 100,
+    oversold_qty: 0
+  };
+}
+
 // Online orders are saved as sales with status "booking" and, deliberately, do
 // not touch stock: the shop accepted the request but has not actually handed
 // the goods over yet. Confirming the booking is the moment stock leaves the
@@ -391,10 +427,13 @@ async function confirmOnlineBooking(client, saleId, { status = "paid", paid } = 
   }
 
   const { rows: items } = await client.query(
-    `SELECT si.id, si.product_id, si.qty, p.name, p.unit, p.stock, p.oversold_qty,
+    `SELECT si.id, si.product_id, si.qty,
+            COALESCE(NULLIF(si.product_name, ''), p.name, 'Item') AS name,
+            COALESCE(p.unit, NULLIF(si.unit_name, ''), '') AS unit,
+            p.stock, p.oversold_qty,
             COALESCE(u.category, fu.category) AS unit_category, COALESCE(u.conversion_factor, fu.conversion_factor) AS unit_factor
      FROM sale_items si
-     JOIN products p ON p.id = si.product_id
+     LEFT JOIN products p ON p.id = si.product_id
      LEFT JOIN measuring_units u ON u.id = p.unit_id
      LEFT JOIN LATERAL (
        SELECT category, conversion_factor
@@ -410,6 +449,7 @@ async function confirmOnlineBooking(client, saleId, { status = "paid", paid } = 
   const reservedByProduct = new Map();
   const shortages = [];
   for (const it of items) {
+    if (it.product_id == null) continue;
     const productId = Number(it.product_id);
     const reserved = reservedByProduct.get(productId) || 0;
     const available = availableToSell(it, reserved);
@@ -427,6 +467,7 @@ async function confirmOnlineBooking(client, saleId, { status = "paid", paid } = 
   }
 
   for (const it of items) {
+    if (it.product_id == null) continue;
     await drainProductPacks(client, { productId: it.product_id, qty: it.qty });
     const oversoldQty = await consumeSaleStock(client, {
       productId: it.product_id,
@@ -1112,12 +1153,10 @@ function serializeWeightBarcode(row) {
   };
 }
 
-// The shop stays open past midnight, so a bill taken at 1 AM belongs to the
-// business day that began the previous morning, not to the new calendar date.
-// Every sales window and daily chart below classifies a sale by shifting its
-// timestamp back this many hours: a cut-off of 4 keeps the "early hours" of
-// tonight in yesterday's books, matching how a shop keeps its day book.
-const DAY_CLOSE_HOUR = 4;
+// Sales are grouped by calendar day: a bill taken at 1 AM belongs to that
+// date, not to the previous evening. Every sales window and daily chart below
+// classifies a sale using this cut-off, and business_day() in db.js must match.
+const DAY_CLOSE_HOUR = 0;
 const BIZ_SHIFT = `interval '${DAY_CLOSE_HOUR} hours'`;
 
 // The shop's own calendar, used for "today"/"yesterday" and voucher month keys.
@@ -1438,6 +1477,50 @@ router.post(
 );
 
 router.post(
+  "/print/customer-payment-receipt",
+  h(async (req, res) => {
+    const body = req.body || {};
+    const storeInfo =
+      body.storeInfo && typeof body.storeInfo === "object" && !Array.isArray(body.storeInfo)
+        ? body.storeInfo
+        : {};
+    const customer =
+      body.customer && typeof body.customer === "object" && !Array.isArray(body.customer)
+        ? body.customer
+        : {};
+    const bills = Array.isArray(body.bills) ? body.bills : [];
+    const payments = Array.isArray(body.payments) ? body.payments : [];
+    const html = buildCustomerPaymentReceipt58HTML(storeInfo, customer, bills, payments);
+    try {
+      const result = await printReceiptOnPrinter(html);
+      res.json({ ok: true, ...result });
+    } catch (e) {
+      res.status(502).json({ error: `Could not print on ${printerName()}: ${e.message}` });
+    }
+  })
+);
+
+router.post(
+  "/print/stock-report",
+  h(async (req, res) => {
+    const body = req.body || {};
+    const storeInfo =
+      body.storeInfo && typeof body.storeInfo === "object" && !Array.isArray(body.storeInfo)
+        ? body.storeInfo
+        : {};
+    const rows = Array.isArray(body.rows) ? body.rows : [];
+    const meta = body.meta && typeof body.meta === "object" && !Array.isArray(body.meta) ? body.meta : {};
+    const html = buildStockReport58HTML(storeInfo, rows, meta);
+    try {
+      const result = await printReceiptOnPrinter(html);
+      res.json({ ok: true, ...result });
+    } catch (e) {
+      res.status(502).json({ error: `Could not print on ${printerName()}: ${e.message}` });
+    }
+  })
+);
+
+router.post(
   "/print/barcode-labels",
   h(async (req, res) => {
     const body = req.body || {};
@@ -1671,9 +1754,10 @@ router.post(
             [winStart, winEnd]
           ).then((r) => r.rows),
           pool.query(
-            `SELECT COALESCE(c.name, 'Other') AS category, SUM(si.qty * si.unit_price) AS value
+            `SELECT CASE WHEN si.product_id IS NULL THEN 'Ad-hoc' ELSE COALESCE(c.name, 'Other') END AS category,
+                    SUM(si.qty * si.unit_price) AS value
              FROM sale_items si
-             JOIN products p ON p.id = si.product_id
+             LEFT JOIN products p ON p.id = si.product_id
              LEFT JOIN categories c ON c.id = p.category_id
              JOIN sales s ON s.id = si.sale_id
              WHERE s.created_at >= ($1::date + ${BIZ_SHIFT}) AND s.created_at < ($1::date + INTERVAL '1 month' + ${BIZ_SHIFT})
@@ -1681,14 +1765,15 @@ router.post(
             [month]
           ).then((r) => r.rows),
           pool.query(
-            `SELECT p.name, COALESCE(c.name, 'Other') AS category, SUM(si.qty) AS qty,
-                    SUM(si.qty * si.unit_price) AS revenue
+            `SELECT COALESCE(NULLIF(si.product_name, ''), p.name, 'Ad-hoc item') AS name,
+                    CASE WHEN si.product_id IS NULL THEN 'Ad-hoc' ELSE COALESCE(c.name, 'Other') END AS category,
+                    SUM(si.qty) AS qty, SUM(si.qty * si.unit_price) AS revenue
              FROM sale_items si
              JOIN sales s ON s.id = si.sale_id
-             JOIN products p ON p.id = si.product_id
+             LEFT JOIN products p ON p.id = si.product_id
              LEFT JOIN categories c ON c.id = p.category_id
              WHERE s.created_at >= ($1::date + ${BIZ_SHIFT}) AND s.created_at < ($1::date + INTERVAL '1 month' + ${BIZ_SHIFT})
-             GROUP BY p.id, p.name, c.name ORDER BY qty DESC LIMIT 6`,
+             GROUP BY 1, 2 ORDER BY qty DESC LIMIT 6`,
             [month]
           ).then((r) => r.rows.map((r2) => ({ ...r2, qty: Math.round(r2.qty), revenue: Math.round(r2.revenue) }))),
           pool.query(
@@ -1875,9 +1960,10 @@ router.post(
 
       const [categorySales, topProducts] = await Promise.all([
         pool.query(
-          `SELECT COALESCE(c.name, 'Other') AS category, SUM(si.qty * si.unit_price) AS value
+          `SELECT CASE WHEN si.product_id IS NULL THEN 'Ad-hoc' ELSE COALESCE(c.name, 'Other') END AS category,
+                  SUM(si.qty * si.unit_price) AS value
            FROM sale_items si
-           JOIN products p ON p.id = si.product_id
+           LEFT JOIN products p ON p.id = si.product_id
            LEFT JOIN categories c ON c.id = p.category_id
            JOIN sales s ON s.id = si.sale_id
            WHERE s.created_at >= ($1::date + ${BIZ_SHIFT}) AND s.created_at < ($2::date + ${BIZ_SHIFT})
@@ -1885,14 +1971,15 @@ router.post(
           [from, endExcl]
         ).then((r) => r.rows.map((x) => ({ ...x, value: Math.round(x.value) }))),
         pool.query(
-          `SELECT p.name, COALESCE(c.name, 'Other') AS category, SUM(si.qty) AS qty,
-                  SUM(si.qty * si.unit_price) AS revenue
+          `SELECT COALESCE(NULLIF(si.product_name, ''), p.name, 'Ad-hoc item') AS name,
+                  CASE WHEN si.product_id IS NULL THEN 'Ad-hoc' ELSE COALESCE(c.name, 'Other') END AS category,
+                  SUM(si.qty) AS qty, SUM(si.qty * si.unit_price) AS revenue
            FROM sale_items si
            JOIN sales s ON s.id = si.sale_id
-           JOIN products p ON p.id = si.product_id
+           LEFT JOIN products p ON p.id = si.product_id
            LEFT JOIN categories c ON c.id = p.category_id
            WHERE s.created_at >= ($1::date + ${BIZ_SHIFT}) AND s.created_at < ($2::date + ${BIZ_SHIFT})
-           GROUP BY p.id, p.name, c.name ORDER BY qty DESC LIMIT 6`,
+           GROUP BY 1, 2 ORDER BY qty DESC LIMIT 6`,
           [from, endExcl]
         ).then((r) => r.rows.map((x) => ({ ...x, qty: Math.round(x.qty), revenue: Math.round(x.revenue) })))
       ]);
@@ -2435,6 +2522,239 @@ router.post(
     })
   );
 
+  // ---------------------------------------------------------------------------
+  // Kits (web-only): reusable bundles of products. A kit expands into its
+  // component product lines in Sales (prices/qty editable there); kits are
+  // never sold as a single stock item.
+  // ---------------------------------------------------------------------------
+  async function kitLookup(id) {
+    const { rows } = await pool.query(
+      `SELECT k.id, k.name, k.sku, k.barcode, k.active, k.created_at, k.updated_at,
+              COALESCE(items.items, '[]') AS items,
+              COALESCE(items.item_count, 0) AS item_count
+       FROM product_kits k
+       LEFT JOIN LATERAL (
+         SELECT json_agg(json_build_object(
+                  'id', ki.id,
+                  'product_id', ki.product_id,
+                  'qty', ki.qty,
+                  'product_name', p.name,
+                  'product_sku', p.sku,
+                  'product_barcode', p.barcode,
+                  'product_unit', p.unit,
+                  'product_selling_price', p.selling_price
+                ) ORDER BY p.name, ki.id) AS items,
+                COUNT(*)::int AS item_count
+         FROM product_kit_items ki
+         JOIN products p ON p.id = ki.product_id
+         WHERE ki.kit_id = k.id
+       ) items ON true
+       WHERE k.id = $1`,
+      [id]
+    );
+    return rows[0] || null;
+  }
+
+  async function normalizeKitItems(rawItems) {
+    const list = Array.isArray(rawItems) ? rawItems : [];
+    if (list.length === 0) throw httpError(400, "Add at least one product to the kit");
+    const seen = new Set();
+    const out = [];
+    for (const it of list) {
+      const productId = Number(it.product_id || it.id);
+      if (!Number.isInteger(productId) || productId <= 0) throw httpError(400, "Each kit item needs a product");
+      if (seen.has(productId)) throw httpError(400, "Each product can appear only once in a kit");
+      seen.add(productId);
+      const qty = Number(it.qty);
+      if (!Number.isFinite(qty) || qty <= 0) throw httpError(400, "Kit item quantity must be greater than 0");
+      out.push({ product_id: productId, qty });
+    }
+    const ids = out.map((i) => i.product_id);
+    const { rows } = await pool.query("SELECT id FROM products WHERE id = ANY($1::int[])", [ids]);
+    const found = new Set(rows.map((r) => Number(r.id)));
+    const missing = ids.find((id) => !found.has(id));
+    if (missing) throw httpError(400, `Product ${missing} not found`);
+    return out;
+  }
+
+  function cleanKitText(v, max = 200) {
+    const s = String(v ?? "").trim();
+    return s ? s.slice(0, max) : "";
+  }
+
+  router.get(
+    "/kits",
+    h(async (req, res) => {
+      const q = cleanKitText(req.query.q, 100);
+      const active = String(req.query.active ?? "").trim();
+      const params = [];
+      const where = [];
+      if (q) {
+        params.push(`%${q}%`);
+        where.push(`(k.name ILIKE $${params.length} OR COALESCE(k.sku,'') ILIKE $${params.length} OR COALESCE(k.barcode,'') ILIKE $${params.length})`);
+      }
+      if (active === "true" || active === "1") where.push("k.active = true");
+      if (active === "false" || active === "0") where.push("k.active = false");
+      const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+      const { rows } = await pool.query(
+        `SELECT k.id, k.name, k.sku, k.barcode, k.active, k.created_at, k.updated_at,
+                COALESCE(items.item_count, 0) AS item_count,
+                COALESCE(items.items, '[]') AS items
+         FROM product_kits k
+         LEFT JOIN LATERAL (
+           SELECT json_agg(json_build_object(
+                    'id', ki.id,
+                    'product_id', ki.product_id,
+                    'qty', ki.qty,
+                    'product_name', p.name,
+                    'product_sku', p.sku,
+                    'product_barcode', p.barcode,
+                    'product_unit', p.unit,
+                    'product_selling_price', p.selling_price
+                  ) ORDER BY p.name, ki.id) AS items,
+                  COUNT(*)::int AS item_count
+           FROM product_kit_items ki
+           JOIN products p ON p.id = ki.product_id
+           WHERE ki.kit_id = k.id
+         ) items ON true
+         ${whereSql}
+         ORDER BY LOWER(k.name), k.id DESC`,
+        params
+      );
+      res.json(rows);
+    })
+  );
+
+  router.get(
+    "/kits/lookup/:code",
+    h(async (req, res) => {
+      const code = cleanKitText(req.params.code, 120);
+      if (!code) return res.status(400).json({ error: "Kit code is required" });
+      const { rows } = await pool.query(
+        `SELECT k.id
+         FROM product_kits k
+         WHERE k.active = true AND (LOWER(COALESCE(k.barcode,'')) = LOWER($1) OR LOWER(COALESCE(k.sku,'')) = LOWER($1))
+         LIMIT 1`,
+        [code]
+      );
+      if (!rows.length) return res.status(404).json({ error: `No active kit found for ${code}` });
+      const kit = await kitLookup(Number(rows[0].id));
+      res.json(kit);
+    })
+  );
+
+  router.get(
+    "/kits/:id",
+    h(async (req, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Invalid kit id" });
+      const kit = await kitLookup(id);
+      if (!kit) return res.status(404).json({ error: "Kit not found" });
+      res.json(kit);
+    })
+  );
+
+  router.post(
+    "/kits",
+    h(async (req, res) => {
+      const body = req.body || {};
+      const name = cleanKitText(body.name, 200);
+      if (!name) return res.status(400).json({ error: "Kit name is required" });
+      const sku = cleanKitText(body.sku, 60) || null;
+      const barcode = cleanKitText(body.barcode, 60) || null;
+      const active = body.active === false || body.active === "false" ? false : true;
+      const items = await normalizeKitItems(body.items);
+
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const ins = await client.query(
+          `INSERT INTO product_kits (name, sku, barcode, active) VALUES ($1,$2,$3,$4) RETURNING id`,
+          [name, sku, barcode, active]
+        );
+        const kitId = Number(ins.rows[0].id);
+        for (const it of items) {
+          await client.query(
+            `INSERT INTO product_kit_items (kit_id, product_id, qty) VALUES ($1,$2,$3)`,
+            [kitId, it.product_id, it.qty]
+          );
+        }
+        await client.query("COMMIT");
+        res.status(201).json(await kitLookup(kitId));
+      } catch (e) {
+        await client.query("ROLLBACK");
+        if (e?.code === "23505") {
+          const c = String(e.constraint || "");
+          if (c.includes("barcode")) throw httpError(409, "A kit with this barcode already exists");
+          if (c.includes("sku")) throw httpError(409, "A kit with this SKU already exists");
+          throw httpError(409, "Kit already exists");
+        }
+        throw e;
+      } finally {
+        client.release();
+      }
+    })
+  );
+
+  router.put(
+    "/kits/:id",
+    h(async (req, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Invalid kit id" });
+      const body = req.body || {};
+      const name = cleanKitText(body.name, 200);
+      if (!name) return res.status(400).json({ error: "Kit name is required" });
+      const sku = cleanKitText(body.sku, 60) || null;
+      const barcode = cleanKitText(body.barcode, 60) || null;
+      const active = body.active === false || body.active === "false" ? false : true;
+      const items = await normalizeKitItems(body.items);
+
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const upd = await client.query(
+          `UPDATE product_kits SET name=$1, sku=$2, barcode=$3, active=$4, updated_at=LOCALTIMESTAMP WHERE id=$5 RETURNING id`,
+          [name, sku, barcode, active, id]
+        );
+        if (!upd.rows.length) {
+          await client.query("ROLLBACK");
+          return res.status(404).json({ error: "Kit not found" });
+        }
+        await client.query("DELETE FROM product_kit_items WHERE kit_id=$1", [id]);
+        for (const it of items) {
+          await client.query(
+            `INSERT INTO product_kit_items (kit_id, product_id, qty) VALUES ($1,$2,$3)`,
+            [id, it.product_id, it.qty]
+          );
+        }
+        await client.query("COMMIT");
+        res.json(await kitLookup(id));
+      } catch (e) {
+        await client.query("ROLLBACK");
+        if (e?.code === "23505") {
+          const c = String(e.constraint || "");
+          if (c.includes("barcode")) throw httpError(409, "A kit with this barcode already exists");
+          if (c.includes("sku")) throw httpError(409, "A kit with this SKU already exists");
+          throw httpError(409, "Kit already exists");
+        }
+        throw e;
+      } finally {
+        client.release();
+      }
+    })
+  );
+
+  router.delete(
+    "/kits/:id",
+    h(async (req, res) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Invalid kit id" });
+      const { rowCount } = await pool.query("DELETE FROM product_kits WHERE id=$1", [id]);
+      if (!rowCount) return res.status(404).json({ error: "Kit not found" });
+      res.json({ ok: true });
+    })
+  );
+
   // Weight barcodes carry only the weight (WT:<grams>). In a bill they are
   // applied to whichever line is currently selected.
   router.get(
@@ -2832,22 +3152,32 @@ router.post(
   // compute what is still eligible for return.
   async function loadSaleDetail(pool, saleId) {
     const { rows } = await pool.query(
-      `SELECT s.*, COALESCE(cu.name, NULLIF(s.online_customer_name, ''), 'Walk-in') AS customer,
-              COALESCE(NULLIF(s.online_customer_phone, ''), cu.phone) AS customer_phone
-       FROM sales s LEFT JOIN customers cu ON cu.id = s.customer_id WHERE s.id = $1`,
+      `SELECT s.*, COALESCE(NULLIF(s.customer_name, ''), cu.name, NULLIF(s.online_customer_name, ''), 'Walk-in') AS customer,
+               COALESCE(NULLIF(s.customer_phone, ''), NULLIF(s.online_customer_phone, ''), cu.phone) AS customer_phone,
+               COALESCE(NULLIF(s.customer_address, ''), NULLIF(s.online_address, ''), cu.address) AS customer_address
+        FROM sales s LEFT JOIN customers cu ON cu.id = s.customer_id WHERE s.id = $1`,
       [saleId]
     );
     if (rows.length === 0) return null;
     const sale = rows[0];
+    if (!sale.customer_name) {
+      sale.customer_name =
+        sale.customer && sale.customer !== "Walk-in" ? sale.customer : "Walk-in Customer";
+    }
+    if (!sale.customer_address) sale.customer_address = "";
+
     sale.items = (
       await pool.query(
-        `SELECT si.*, p.name AS product_name, p.unit,
-                u.short_name AS unit_name, su.short_name AS sale_unit_name,
+        `SELECT si.*,
+                COALESCE(NULLIF(si.product_name, ''), p.name, 'Item') AS product_name,
+                COALESCE(p.unit, NULLIF(si.unit_name, ''), u.short_name, su.short_name, '') AS unit,
+                COALESCE(NULLIF(si.unit_name, ''), u.short_name, p.unit, su.short_name, '') AS unit_name,
+                COALESCE(su.short_name, NULLIF(si.unit_name, ''), p.unit, '') AS sale_unit_name,
                 pp.pack_size, pp.remaining AS pack_remaining, pp.status AS pack_status,
                 pr.name AS pack_supplier,
                 COALESCE((SELECT SUM(sri.qty) FROM sale_return_items sri WHERE sri.sale_item_id = si.id), 0) AS returned_qty
          FROM sale_items si
-         JOIN products p ON p.id = si.product_id
+         LEFT JOIN products p ON p.id = si.product_id
          LEFT JOIN measuring_units u ON u.id = si.unit_id
          LEFT JOIN measuring_units su ON su.id = si.unit_id
          LEFT JOIN product_packs pp ON pp.id = si.product_pack_id
@@ -3023,6 +3353,7 @@ router.post(
         SELECT s.*, s.created_at::text AS created_at_key,
                COALESCE(cu.name, NULLIF(s.online_customer_name, ''), 'Walk-in') AS customer,
                COALESCE(NULLIF(s.online_customer_phone, ''), cu.phone) AS customer_phone,
+               COALESCE(NULLIF(s.customer_address, ''), NULLIF(s.online_address, ''), cu.address) AS customer_address,
                COALESCE(it.item_count, 0) AS item_count,
                ${rowProfit} AS profit,
                COALESCE(it.hsn_codes, '') AS hsn_codes,
@@ -3115,7 +3446,9 @@ router.post(
       let itemRows = [];
       if (ids.length > 0) {
         const result = await pool.query(
-          `SELECT si.*, p.name AS product_name, p.unit AS unit_name
+          `SELECT si.*,
+                  COALESCE(NULLIF(si.product_name, ''), p.name, 'Item') AS product_name,
+                  COALESCE(NULLIF(si.unit_name, ''), p.unit, '') AS unit_name
            FROM sale_items si
            LEFT JOIN products p ON p.id = si.product_id
            WHERE si.sale_id = ANY($1::int[])
@@ -3217,6 +3550,13 @@ router.post(
           customerCatId = cr.length ? cr[0].category_id : null;
         }
         for (const it of b.items) {
+          const customItem = normalizeCustomSaleItem(it);
+          if (customItem) {
+            total += customItem.line_total;
+            totalProfit += Number(customItem.profit) || 0;
+            validatedItems.push(customItem);
+            continue;
+          }
           const { rows } = await client.query(
             `SELECT COALESCE(cp.selling_price, p.selling_price) AS selling_price,
                     p.name, p.unit, p.stock, p.oversold_qty,
@@ -3444,11 +3784,14 @@ router.post(
         }
         const status = b.status || "paid";
         const paid = status === "paid" ? netTotal : status === "partial" ? Math.round(netTotal / 2) : 0;
+        const { rows: customerRows } = b.customer_id
+          ? await client.query("SELECT name, phone, address FROM customers WHERE id = $1", [b.customer_id])
+          : { rows: [] };
         const { rows: saleRows } = await client.query(
           `INSERT INTO sales
              (invoice_no, customer_id, subtotal, tax, total, paid, status, payment_method, note,
-              points_redeemed, points_discount, point_program_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+               points_redeemed, points_discount, point_program_id, customer_name, customer_phone, customer_address)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
           [
             inv,
             b.customer_id || null,
@@ -3461,7 +3804,10 @@ router.post(
             b.note || null,
             pointsRedeemed,
             pointsDiscount,
-            program?.id || null
+            program?.id || null,
+            customerRows[0]?.name || "",
+            customerRows[0]?.phone || "",
+            customerRows[0]?.address || ""
           ]
         );
         const saleId = saleRows[0].id;
@@ -3526,20 +3872,41 @@ router.post(
         }
 
         for (const it of validatedItems) {
-          const { packId } = await drainProductPacks(client, {
-            productId: it.product_id,
-            qty: it.qty,
-            packId: it.product_pack_id || null
-          });
-          const oversoldQty = await consumeSaleStock(client, {
-            productId: it.product_id,
-            qty: it.qty
-          });
+          let packId = null;
+          let oversoldQty = 0;
+          if (!it.custom) {
+            ({ packId } = await drainProductPacks(client, {
+              productId: it.product_id,
+              qty: it.qty,
+              packId: it.product_pack_id || null
+            }));
+            oversoldQty = await consumeSaleStock(client, {
+              productId: it.product_id,
+              qty: it.qty
+            });
+          }
 
           await client.query(
-              `INSERT INTO sale_items (sale_id, product_id, product_pack_id, qty, unit_price, market_price, unit_id, conversion_factor, purchase_price, profit, hsn_code, tax, tax_amt, line_total, oversold_qty)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,1,$8,$9,$10,$11,$12,$13,$14)`,
-              [saleId, it.product_id, packId, it.qty, it.unit_price, it.market_price, it.sale_unit_id || it.unit_id || null, it.purchase_price, it.profit, it.hsn_code, it.tax, it.tax_amt, it.line_total, oversoldQty]
+              `INSERT INTO sale_items (sale_id, product_id, product_name, product_pack_id, qty, unit_price, market_price, unit_id, unit_name, conversion_factor, purchase_price, profit, hsn_code, tax, tax_amt, line_total, oversold_qty)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,1,$10,$11,$12,$13,$14,$15,$16)`,
+              [
+                saleId,
+                it.custom ? null : it.product_id,
+                it.custom ? it.product_name : null,
+                packId,
+                it.qty,
+                it.unit_price,
+                it.market_price,
+                it.sale_unit_id || it.unit_id || null,
+                it.custom ? it.unit_name : null,
+                it.purchase_price,
+                it.profit,
+                it.hsn_code,
+                it.tax,
+                it.tax_amt,
+                it.line_total,
+                oversoldQty
+              ]
             );
         }
 
@@ -3620,6 +3987,19 @@ router.post(
         const oldCustomerId = Number(sale.customer_id) || null;
         const targetCustomerId =
           b.customer_id === undefined ? oldCustomerId : Number(b.customer_id) || null;
+        const { rows: targetCustomerRows } = targetCustomerId
+          ? await client.query("SELECT name, phone, address FROM customers WHERE id = $1", [targetCustomerId])
+          : { rows: [] };
+        const targetCustomerName =
+          b.customer_name || targetCustomerRows[0]?.name || sale.customer_name || "";
+        const targetCustomerPhone =
+          b.customer_phone || targetCustomerRows[0]?.phone || sale.customer_phone || "";
+        const targetCustomerAddress =
+          b.customer_address ||
+          (targetCustomerId !== oldCustomerId ? targetCustomerRows[0]?.address : "") ||
+          sale.customer_address ||
+          targetCustomerRows[0]?.address ||
+          "";
 
         // Points already spent on this bill belong to the customer who spent
         // them, so the bill cannot be moved to somebody else. Delete and
@@ -3670,6 +4050,7 @@ router.post(
             [req.params.id]
           );
           for (const it of oldItems) {
+            if (it.product_id == null) continue;
             await client.query("UPDATE products SET stock = stock + $1 WHERE id = $2", [
               it.qty,
               it.product_id
@@ -3698,6 +4079,13 @@ router.post(
             customerCatId = cr.length ? cr[0].category_id : null;
           }
           for (const it of b.items) {
+            const customItem = normalizeCustomSaleItem(it);
+            if (customItem) {
+              total += customItem.line_total;
+              totalProfit += Number(customItem.profit) || 0;
+              validatedItems.push(customItem);
+              continue;
+            }
             const { rows } = await client.query(
               `SELECT COALESCE(cp.selling_price, p.selling_price) AS selling_price,
                       p.name, p.unit, p.stock, p.oversold_qty,
@@ -3819,26 +4207,32 @@ router.post(
           netTotal = Math.max(0, Math.round((netTotal - lockedPointsDiscount) * 100) / 100);
 
           for (const it of validatedItems) {
-            const { packId } = await drainProductPacks(client, {
-              productId: it.product_id,
-              qty: it.qty,
-              packId: it.product_pack_id || null
-            });
-            const oversoldQty = await consumeSaleStock(client, {
-              productId: it.product_id,
-              qty: it.qty
-            });
+            let packId = null;
+            let oversoldQty = 0;
+            if (!it.custom) {
+              ({ packId } = await drainProductPacks(client, {
+                productId: it.product_id,
+                qty: it.qty,
+                packId: it.product_pack_id || null
+              }));
+              oversoldQty = await consumeSaleStock(client, {
+                productId: it.product_id,
+                qty: it.qty
+              });
+            }
             await client.query(
-              `INSERT INTO sale_items (sale_id, product_id, product_pack_id, qty, unit_price, market_price, unit_id, conversion_factor, purchase_price, profit, hsn_code, tax, tax_amt, line_total, oversold_qty)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,1,$8,$9,$10,$11,$12,$13,$14)`,
+              `INSERT INTO sale_items (sale_id, product_id, product_name, product_pack_id, qty, unit_price, market_price, unit_id, unit_name, conversion_factor, purchase_price, profit, hsn_code, tax, tax_amt, line_total, oversold_qty)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,1,$10,$11,$12,$13,$14,$15,$16)`,
               [
                 req.params.id,
-                it.product_id,
+                it.custom ? null : it.product_id,
+                it.custom ? it.product_name : null,
                 packId,
                 it.qty,
                 it.unit_price,
                 it.market_price,
                 it.sale_unit_id || it.unit_id || null,
+                it.custom ? it.unit_name : null,
                 it.purchase_price,
                 it.profit,
                 it.hsn_code,
@@ -3881,10 +4275,11 @@ router.post(
           };
 
         await client.query(
-          `UPDATE sales
-           SET customer_id = $1, payment_method = $2, note = $3,
-               subtotal = $4, tax = $5, total = $6, paid = $7, status = $8, point_program_id = $9
-           WHERE id = $10`,
+           `UPDATE sales
+            SET customer_id = $1, payment_method = $2, note = $3,
+                subtotal = $4, tax = $5, total = $6, paid = $7, status = $8, point_program_id = $9,
+                customer_name = $10, customer_phone = $11, customer_address = $12
+            WHERE id = $13`,
           [
             targetCustomerId,
             b.payment_method || sale.payment_method || "cash",
@@ -3895,6 +4290,9 @@ router.post(
             paid,
             status,
             sale.point_program_id || program.id || null,
+            targetCustomerName,
+            targetCustomerPhone,
+            targetCustomerAddress,
             req.params.id
           ]
         );
@@ -4090,6 +4488,7 @@ router.post(
         );
         if (stockWasDeducted) {
           for (const it of items) {
+            if (it.product_id == null) continue;
             await client.query("UPDATE products SET stock = stock + $1 WHERE id = $2", [it.qty, it.product_id]);
             await restorePacks(client, {
               productId: it.product_id,
@@ -4176,10 +4575,12 @@ router.post(
         }
         const sale = saleRows[0];
         const { rows: saleItems } = await client.query(
-          `SELECT si.id, si.product_id, si.product_pack_id, si.qty, si.unit_price, si.profit,
-                  p.name AS product_name, p.unit AS unit, u.short_name AS unit_name
+          `SELECT si.id, si.product_id, si.product_pack_id, si.qty, si.unit_price, si.profit, si.oversold_qty,
+                  COALESCE(NULLIF(si.product_name, ''), p.name, 'Item') AS product_name,
+                  COALESCE(p.unit, NULLIF(si.unit_name, ''), '') AS unit,
+                  COALESCE(NULLIF(si.unit_name, ''), u.short_name, p.unit, '') AS unit_name
            FROM sale_items si
-           JOIN products p ON p.id = si.product_id
+           LEFT JOIN products p ON p.id = si.product_id
            LEFT JOIN measuring_units u ON u.id = si.unit_id
            WHERE si.sale_id = $1`,
           [req.params.id]
@@ -4202,7 +4603,6 @@ router.post(
           const maxQty = Math.round((Number(it.qty) - alreadyReturned) * 1000000) / 1000000;
           if (qty > maxQty) throw new Error(`Cannot return more than ${maxQty}${it.unit_name ? ` ${it.unit_name}` : ""} of "${it.product_name}"`);
           const refund = Math.round(Number(it.unit_price) * qty * 100) / 100;
-          const oversoldQty = qty;
           // Reverse the margin that was earned on this item: the returned units'
           // share of the sale line's stored profit (selling price − cost).
           const unitProfit = Math.round((Number(it.profit || 0) / Math.max(Number(it.qty) || 0, 0.000001)) * 100) / 100;
@@ -4217,7 +4617,7 @@ router.post(
             qty,
             unit_price: Number(it.unit_price),
             refund_amount: refund,
-            oversold_qty: oversoldQty
+            oversold_qty: it.product_id == null ? 0 : Math.min(qty, Math.max(0, Number(it.oversold_qty) || 0))
           });
         }
         if (rowsToInsert.length === 0) {
@@ -4240,17 +4640,19 @@ router.post(
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
             [ret.id, r.sale_item_id, r.product_id, r.product_name, r.unit_name, r.qty, r.unit_price, r.refund_amount]
           );
-          await client.query("UPDATE products SET stock = stock + $1 WHERE id = $2", [r.qty, r.product_id]);
-          await restorePacks(client, {
-            productId: r.product_id,
-            packId: r.product_pack_id,
-            qty: r.qty
-          });
-          await restoreOversoldAllowance(client, {
-            productId: r.product_id,
-            oversoldQty: r.oversold_qty,
-            saleCreatedAt: sale.created_at
-          });
+          if (r.product_id != null) {
+            await client.query("UPDATE products SET stock = stock + $1 WHERE id = $2", [r.qty, r.product_id]);
+            await restorePacks(client, {
+              productId: r.product_id,
+              packId: r.product_pack_id,
+              qty: r.qty
+            });
+            await restoreOversoldAllowance(client, {
+              productId: r.product_id,
+              oversoldQty: r.oversold_qty,
+              saleCreatedAt: sale.created_at
+            });
+          }
         }
 
         // Points are earned on what the customer keeps, so the bill is
@@ -5746,6 +6148,7 @@ router.post(
           // old round-up-to-whole-packs would have booked such a purchase as a
           // full unit. Rounded to six decimals only to shake off float dust.
           const totalQty = Math.round(qty * packSize * 1000000) / 1000000;
+          const hsnCode = String(it.hsn_code || "").trim();
 
           let productId = it.product_id || null;
           if (!productId && it.item_name && it.item_name.trim()) {
@@ -5767,7 +6170,7 @@ router.post(
                   Number(it.selling_price) || 0,
                   it.pack_sub_unit || "pcs",
                   it.unit_id || null,
-                  it.hsn_code || null
+                  hsnCode || null
                 ]
               );
               productId = newProd[0].id;
@@ -5805,6 +6208,9 @@ router.post(
             const sellingRate = Number(it.selling_price) || 0;
             if (sellingRate > 0) {
               await client.query("UPDATE products SET selling_price = $1 WHERE id = $2", [sellingRate, productId]);
+            }
+            if (hsnCode) {
+              await client.query("UPDATE products SET hsn_code = $1 WHERE id = $2", [hsnCode, productId]);
             }
           }
         }
@@ -5882,6 +6288,7 @@ router.post(
           const qty = Number(it.quantity) || 1;
           const packSize = Number(it.pack_size) || 1;
           const totalQty = Math.round(qty * packSize * 1000000) / 1000000;
+          const hsnCode = String(it.hsn_code || "").trim();
 
           let productId = it.product_id || null;
           if (!productId && it.item_name && it.item_name.trim()) {
@@ -5903,7 +6310,7 @@ router.post(
                   Number(it.selling_price) || 0,
                   it.pack_sub_unit || "pcs",
                   it.unit_id || null,
-                  it.hsn_code || null
+                  hsnCode || null
                 ]
               );
               productId = newProd[0].id;
@@ -5932,6 +6339,9 @@ router.post(
             const sellingRate = Number(it.selling_price) || 0;
             if (sellingRate > 0) {
               await client.query("UPDATE products SET selling_price = $1 WHERE id = $2", [sellingRate, productId]);
+            }
+            if (hsnCode) {
+              await client.query("UPDATE products SET hsn_code = $1 WHERE id = $2", [hsnCode, productId]);
             }
           }
         }
@@ -7969,7 +8379,7 @@ router.post(
         let customerPhone = String(b.customer_phone || "").trim();
         if (customerId) {
           const { rows: [customer] } = await client.query(
-            "SELECT name, phone FROM customers WHERE id = $1",
+            "SELECT name, phone, address FROM customers WHERE id = $1",
             [customerId]
           );
           if (!customer) {

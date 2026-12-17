@@ -9,10 +9,13 @@ import {
   AlertTriangle,
   ArrowUp,
   ArrowDown,
-  RefreshCw
+  RefreshCw,
+  Printer
 } from "lucide-react";
 import { api } from "../api";
 import { fmtMoney, fmtCompact } from "../lib/format";
+import { printStockReportOnLaptop } from "../lib/printRemote.js";
+import { getStoreInfo } from "../lib/storeInfo.js";
 import Card from "../components/Card.jsx";
 import StatCard from "../components/StatCard.jsx";
 import Pagination from "../components/Pagination.jsx";
@@ -35,6 +38,20 @@ const stockStatus = (row) => {
   return { label: "In stock", pill: "bg-emerald-100 text-emerald-700" };
 };
 
+const STOCK_FILTERS = {
+  all: { label: "All stock" },
+  zero: { label: "Zero stock" },
+  near: { label: "Near to zero stock" }
+};
+
+const matchesStockFilter = (row, filter) => {
+  const stock = Number(row.stock) || 0;
+  const reorder = Number(row.reorder_level) || 0;
+  if (filter === "zero") return stock <= 0;
+  if (filter === "near") return stock > 0 && reorder > 0 && stock <= reorder;
+  return true;
+};
+
 const SORTS = {
   name: { label: "Product", get: (r) => String(r.name || "").toLowerCase() },
   stock: { label: "Stock remaining", get: (r) => Number(r.stock) || 0 },
@@ -47,9 +64,12 @@ export default function StockLevels() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [search, setSearch, debouncedSearch] = useDebouncedState("");
+  const [stockFilter, setStockFilter] = useState("all");
   const [sortKey, setSortKey] = useState("name");
   const [asc, setAsc] = useState(true);
   const [page, setPage] = useState(1);
+  const [printing, setPrinting] = useState(false);
+  const [toast, setToast] = useState(null);
 
   const load = async () => {
     setLoading(true);
@@ -75,9 +95,15 @@ export default function StockLevels() {
 
   useEffect(() => { load(); }, []);
 
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2600);
+    return () => clearTimeout(t);
+  }, [toast]);
+
   const filtered = useMemo(() => {
     const term = debouncedSearch.trim().toLowerCase();
-    const out = term
+    const searched = term
       ? rows.filter(
           (r) =>
             String(r.name || "").toLowerCase().includes(term) ||
@@ -85,6 +111,7 @@ export default function StockLevels() {
             String(r.unit || "").toLowerCase().includes(term)
         )
       : rows.slice();
+    const out = searched.filter((r) => matchesStockFilter(r, stockFilter));
 
     const get = SORTS[sortKey].get;
     out.sort((a, b) => {
@@ -94,7 +121,7 @@ export default function StockLevels() {
       return asc ? av - bv : bv - av;
     });
     return out;
-  }, [rows, debouncedSearch, sortKey, asc]);
+  }, [rows, debouncedSearch, stockFilter, sortKey, asc]);
 
   const totals = useMemo(() => {
     let units = 0;
@@ -117,13 +144,30 @@ export default function StockLevels() {
 
   useEffect(() => {
     setPage(1);
-  }, [debouncedSearch]);
+  }, [debouncedSearch, stockFilter]);
 
   const toggleSort = (key) => {
     if (key === sortKey) setAsc((v) => !v);
     else {
       setSortKey(key);
       setAsc(key === "name");
+    }
+  };
+
+  const printStockReport = async () => {
+    if (loading || printing || filtered.length === 0) return;
+    setPrinting(true);
+    try {
+      setToast("Sending stock report to the printer…");
+      await printStockReportOnLaptop(getStoreInfo(), filtered, {
+        filterLabel: STOCK_FILTERS[stockFilter].label,
+        search: debouncedSearch
+      });
+      setToast("Stock report sent to the printer");
+    } catch (e) {
+      setToast(e.message || "Could not print stock report");
+    } finally {
+      setPrinting(false);
     }
   };
 
@@ -170,13 +214,33 @@ export default function StockLevels() {
             className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
           />
         </div>
+        <select
+          value={stockFilter}
+          onChange={(e) => setStockFilter(e.target.value)}
+          className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-700 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+        >
+          {Object.entries(STOCK_FILTERS).map(([value, { label }]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
         <p className="text-xs text-slate-400">
           {loading ? "Loading…" : `${filtered.length.toLocaleString("en-US")} of ${rows.length.toLocaleString("en-US")} products`}
         </p>
         <button
+          onClick={printStockReport}
+          disabled={loading || printing || filtered.length === 0}
+          className="ml-auto inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2.5 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:opacity-50"
+          title="Print filtered stock report to thermal printer"
+        >
+          <Printer className={`h-4 w-4 ${printing ? "animate-pulse" : ""}`} />
+          {printing ? "Sending…" : "Print report"}
+        </button>
+        <button
           onClick={load}
           disabled={loading}
-          className="ml-auto inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
         >
           <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
           Refresh
@@ -203,7 +267,7 @@ export default function StockLevels() {
             <p className="mt-1 text-sm text-slate-500">
               {rows.length === 0
                 ? "Add products and record purchases to see stock here."
-                : "Try a different search term."}
+                  : "Try a different search term or stock filter."}
             </p>
           </div>
         ) : (
@@ -286,6 +350,12 @@ export default function StockLevels() {
           </>
         )}
       </Card>
+
+      {toast && (
+        <div className="pointer-events-none fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-2xl bg-slate-900 px-4 py-3 text-sm font-medium text-white shadow-2xl">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

@@ -183,6 +183,25 @@ CREATE TABLE IF NOT EXISTS weight_barcodes (
   created_at TIMESTAMP DEFAULT LOCALTIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS product_kits (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  sku VARCHAR(60) UNIQUE,
+  barcode VARCHAR(60) UNIQUE,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP DEFAULT LOCALTIMESTAMP,
+  updated_at TIMESTAMP DEFAULT LOCALTIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS product_kit_items (
+  id SERIAL PRIMARY KEY,
+  kit_id INTEGER NOT NULL REFERENCES product_kits(id) ON DELETE CASCADE,
+  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+  qty NUMERIC(14,6) NOT NULL DEFAULT 1 CHECK (qty > 0),
+  created_at TIMESTAMP DEFAULT LOCALTIMESTAMP,
+  UNIQUE (kit_id, product_id)
+);
+
 CREATE TABLE IF NOT EXISTS suppliers (
   id SERIAL PRIMARY KEY,
   name TEXT NOT NULL,
@@ -220,6 +239,7 @@ CREATE TABLE IF NOT EXISTS sales (
   id SERIAL PRIMARY KEY,
   invoice_no VARCHAR(30) UNIQUE,
   customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+  customer_address TEXT DEFAULT '',
   total NUMERIC(14,2) NOT NULL DEFAULT 0,
   paid NUMERIC(14,2) NOT NULL DEFAULT 0,
   profit NUMERIC(14,2),
@@ -339,18 +359,21 @@ CREATE TABLE IF NOT EXISTS product_stock (
 CREATE TABLE IF NOT EXISTS sale_items (
   id SERIAL PRIMARY KEY,
   sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
-  product_id INTEGER NOT NULL REFERENCES products(id),
+  product_id INTEGER REFERENCES products(id),
+  product_name TEXT DEFAULT '',
   product_pack_id INTEGER REFERENCES product_packs(id) ON DELETE SET NULL,
   qty NUMERIC(14,6) NOT NULL,
   unit_price NUMERIC(14,2) NOT NULL,
   market_price NUMERIC(14,2) NOT NULL DEFAULT 0,
   unit_id INTEGER REFERENCES measuring_units(id) ON DELETE SET NULL,
+  unit_name TEXT DEFAULT '',
   conversion_factor NUMERIC(14,4) DEFAULT 1,
   purchase_price NUMERIC(14,2) DEFAULT 0,
   profit NUMERIC(14,2) DEFAULT 0,
   hsn_code VARCHAR(50),
   tax NUMERIC(8,2) DEFAULT 0,
-  tax_amt NUMERIC(14,2) DEFAULT 0
+  tax_amt NUMERIC(14,2) DEFAULT 0,
+  line_total NUMERIC(14,2) NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS purchases (
@@ -742,6 +765,10 @@ CREATE INDEX IF NOT EXISTS idx_customers_category_name ON customers(category_id,
 
 ALTER TABLE products ADD COLUMN IF NOT EXISTS market_price NUMERIC(14,2) NOT NULL DEFAULT 0;
 ALTER TABLE sale_items ADD COLUMN IF NOT EXISTS market_price NUMERIC(14,2) NOT NULL DEFAULT 0;
+ALTER TABLE sale_items ALTER COLUMN product_id DROP NOT NULL;
+ALTER TABLE sale_items ADD COLUMN IF NOT EXISTS product_name TEXT DEFAULT '';
+ALTER TABLE sale_items ADD COLUMN IF NOT EXISTS unit_name TEXT DEFAULT '';
+ALTER TABLE sale_items ADD COLUMN IF NOT EXISTS line_total NUMERIC(14,2) NOT NULL DEFAULT 0;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS oversold_qty NUMERIC(14,4) NOT NULL DEFAULT 0;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS oversold_reset_at TIMESTAMP;
 ALTER TABLE sale_items ADD COLUMN IF NOT EXISTS oversold_qty NUMERIC(14,4) NOT NULL DEFAULT 0;
@@ -1030,6 +1057,7 @@ ALTER TABLE sales ADD COLUMN IF NOT EXISTS online_customer_name VARCHAR(120);
 ALTER TABLE sales ADD COLUMN IF NOT EXISTS online_customer_phone VARCHAR(40);
 ALTER TABLE sales ADD COLUMN IF NOT EXISTS online_delivery_type VARCHAR(20);
 ALTER TABLE sales ADD COLUMN IF NOT EXISTS online_address TEXT;
+ALTER TABLE sales ADD COLUMN IF NOT EXISTS customer_address TEXT DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_sales_channel_status ON sales(channel, status);
 
 -- Barcodes: every product gets a unique scannable code. The trigger fills one
@@ -1410,12 +1438,12 @@ async function ensureInvoiceCounter() {
   );
 }
 
-// The shop's business day rolls over at 04:00, matching DAY_CLOSE_HOUR in
-// api.js. Keeping the expression in SQL lets the summary trigger use exactly
-// the same boundary as the sales list without duplicating the value in JS.
+// Sales are grouped by calendar day, matching DAY_CLOSE_HOUR in api.js.
+// Keeping the expression in SQL lets the summary trigger use exactly the same
+// boundary as the sales list without duplicating the rule in JS.
 const PERFORMANCE_CASHES_SQL = `
 CREATE OR REPLACE FUNCTION business_day(ts TIMESTAMP) RETURNS DATE AS $$
-  SELECT (COALESCE(ts, LOCALTIMESTAMP) - INTERVAL '4 hours')::date;
+  SELECT COALESCE(ts, LOCALTIMESTAMP)::date;
 $$ LANGUAGE SQL STABLE;
 
 CREATE OR REPLACE FUNCTION sync_product_stock() RETURNS TRIGGER AS $$
@@ -1609,14 +1637,15 @@ async function ensurePerformanceCaches() {
     await pool.query("INSERT INTO app_migrations (name) VALUES ($1)", [productMarker]);
   }
 
-  const summaryMarker = "sales_daily_summary_backfill_v1";
+  const summaryMarker = "sales_daily_summary_backfill_v2";
   const { rows: summaryDone } = await pool.query(
     "SELECT 1 FROM app_migrations WHERE name = $1",
     [summaryMarker]
   );
   if (summaryDone.length === 0) {
     await pool.query(
-      `WITH s AS (
+      `DELETE FROM sales_daily_summary;
+       WITH s AS (
          SELECT business_day(created_at) AS day,
                 COUNT(*)::int AS sales_count,
                 COALESCE(SUM(total), 0) AS total,
@@ -1694,11 +1723,41 @@ async function migrateSaleLineTotals() {
         SET line_total = ROUND(COALESCE(unit_price, 0) * COALESCE(qty, 0), 2)
       WHERE COALESCE(line_total, 0) = 0 AND COALESCE(unit_price, 0) <> 0`
   );
+  const { rows: salesCols } = await pool.query(
+    `SELECT column_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'sales' AND column_name IN ('subtotal', 'tax')`
+  );
+  const hasSubtotal = salesCols.some((r) => r.column_name === "subtotal");
+  const hasTax = salesCols.some((r) => r.column_name === "tax");
+  if (hasSubtotal && hasTax) {
+    await pool.query(
+      `UPDATE sales s
+          SET subtotal = COALESCE((SELECT SUM(si.line_total) FROM sale_items si WHERE si.sale_id = s.id), 0),
+              tax = COALESCE((SELECT SUM(si.tax_amt) FROM sale_items si WHERE si.sale_id = s.id), 0)
+        WHERE COALESCE(s.subtotal, 0) = 0`
+    );
+  }
+  await pool.query("INSERT INTO app_migrations (name) VALUES ($1)", [marker]);
+}
+
+async function migrateProductHsnFromPurchases() {
+  const marker = "product_hsn_from_purchases_v1";
+  const { rows: done } = await pool.query("SELECT 1 FROM app_migrations WHERE name = $1", [marker]);
+  if (done.length) return;
   await pool.query(
-    `UPDATE sales s
-        SET subtotal = COALESCE((SELECT SUM(si.line_total) FROM sale_items si WHERE si.sale_id = s.id), 0),
-            tax = COALESCE((SELECT SUM(si.tax_amt) FROM sale_items si WHERE si.sale_id = s.id), 0)
-      WHERE COALESCE(s.subtotal, 0) = 0`
+    `UPDATE products p
+        SET hsn_code = latest.hsn_code
+       FROM (
+         SELECT DISTINCT ON (spi.product_id)
+                spi.product_id,
+                BTRIM(spi.hsn_code) AS hsn_code
+           FROM supplier_purchase_items spi
+          WHERE spi.product_id IS NOT NULL
+            AND BTRIM(COALESCE(spi.hsn_code, '')) <> ''
+          ORDER BY spi.product_id, spi.id DESC
+       ) latest
+      WHERE p.id = latest.product_id
+        AND BTRIM(COALESCE(p.hsn_code, '')) = ''`
   );
   await pool.query("INSERT INTO app_migrations (name) VALUES ($1)", [marker]);
 }
@@ -1706,10 +1765,17 @@ async function migrateSaleLineTotals() {
 export async function initSchema({ reset = false } = {}) {
   if (reset) await pool.query(DROP_TABLES);
   await pool.query(SCHEMA);
+  await pool.query(
+    `CREATE TABLE IF NOT EXISTS app_migrations (
+       name TEXT PRIMARY KEY,
+       applied_at TIMESTAMP DEFAULT LOCALTIMESTAMP
+     )`
+  );
   await migrateVoucherCodeLength();
   await migrateSaleLineTotals();
   await migrateWeightBarcodes();
   await migrateLegacyTimestampZone();
+  await migrateProductHsnFromPurchases();
   await ensurePointPrograms();
   await ensureInvoiceCounter();
   await ensurePerformanceCaches();

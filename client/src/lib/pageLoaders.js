@@ -8,6 +8,7 @@ export const pageLoaders = {
   reminders: () => import("../pages/Reminders.jsx"),
   categories: () => import("../pages/Categories.jsx"),
   products: () => import("../pages/Products.jsx"),
+  kits: () => import("../pages/Kits.jsx"),
   weightBarcodes: () => import("../pages/WeightBarcodes.jsx"),
   stock: () => import("../pages/StockLevels.jsx"),
   stockRemoval: () => import("../pages/StockRemoval.jsx"),

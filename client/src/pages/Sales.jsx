@@ -429,7 +429,15 @@ export default function Sales({ action, onActionConsumed }) {
         next[idx] = { ...prev[idx], ...row };
         return next;
       }
-      const day = String(row.created_at || "").slice(0, 10);
+      const rawDay = String(row.created_at || "");
+      const day = /^\d{4}-\d{2}-\d{2}T/.test(rawDay)
+        ? new Intl.DateTimeFormat("en-CA", {
+            timeZone: "Asia/Kolkata",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit"
+          }).format(new Date(rawDay))
+        : rawDay.slice(0, 10);
       const inRange = (!dateFrom || day >= dateFrom) && (!dateTo || day <= dateTo);
       const matchesStatus = !statusFilter || row.status === statusFilter;
       const needle = debouncedSearch.trim().toLowerCase();
@@ -1165,16 +1173,28 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
   const [status, setStatus] = useState(sale?.status || "credit");
   const [note, setNote] = useState(sale?.note || "");
   const [items, setItems] = useState(() =>
-    [...(sale?.items || [])].reverse().map((it) => ({
-      product_id: String(it.product_id),
-      qty: String(it.qty ?? 1),
-      sale_unit_id: it.unit_id ? String(it.unit_id) : "",
-      unit_price: Number(it.unit_price) || 0,
-      market_price: Number(it.market_price) || 0,
-      price_override: Number(it.unit_price) || 0,
-      _qtyTouched: true
-    }))
+    [...(sale?.items || [])].reverse().map((it) => {
+      const custom = !it.product_id && !!(it.product_name || it.name);
+      const qty = Number(it.qty) || 0;
+      const lineProfit = Number(it.profit) || 0;
+      return {
+        custom,
+        product_id: custom ? "" : String(it.product_id),
+        name: custom ? String(it.product_name || it.name || "") : "",
+        unit: custom ? String(it.unit_name || it.unit || "") : "",
+        qty: String(it.qty ?? 1),
+        sale_unit_id: !custom && it.unit_id ? String(it.unit_id) : "",
+        unit_price: Number(it.unit_price) || 0,
+        market_price: Number(it.market_price) || 0,
+        price_override: Number(it.unit_price) || 0,
+        profit_per_unit: custom ? (qty > 0 ? Math.round((lineProfit / qty) * 100) / 100 : 0) : 0,
+        _qtyTouched: true
+      };
+    })
   );
+  const [customDraft, setCustomDraft] = useState({ name: "", qty: "1", unit: "", rate: "", profit: "" });
+  const [kitQuickAdd, setKitQuickAdd] = useState("");
+  const [kitBusy, setKitBusy] = useState(false);
   const [quickAdd, setQuickAdd] = useState("");
   const [error, setError] = useState(null);
   const [voucherCode, setVoucherCode] = useState("");
@@ -1212,6 +1232,10 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
   const [pointsLoading, setPointsLoading] = useState(false);
   const [pointsErr, setPointsErr] = useState(null);
   const [redeemPoints, setRedeemPoints] = useState(0);
+  const [unavailableProducts, setUnavailableProducts] = useState({});
+  const [unavailableCustomers, setUnavailableCustomers] = useState({});
+  const productLookupRef = useRef(new Set());
+  const customerLookupRef = useRef(new Set());
 
   const draft = useFormDraft({
     key: isEdit ? `sales:edit:${sale.id}` : "sales:new",
@@ -1245,6 +1269,41 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
   }, [units]);
 
   const getProduct = (id) => products.find((p) => String(p.id) === String(id));
+  const isCustomItem = (it) => !!it?.custom || (!it?.product_id && !!it?.name);
+
+  const billProductIds = useMemo(
+    () => [...new Set(items.map((it) => String(it.product_id || "")).filter(Boolean))],
+    [items]
+  );
+
+  useEffect(() => {
+    const missing = billProductIds.filter(
+      (id) =>
+        !products.some((p) => String(p.id) === id) &&
+        !unavailableProducts[id] &&
+        !productLookupRef.current.has(id)
+    );
+    if (!missing.length) return;
+    for (const id of missing) {
+      productLookupRef.current.add(id);
+      api.product(id)
+        .then((product) => {
+          if (product) onProductsLoaded?.(product);
+          else setUnavailableProducts((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+        })
+        .catch(() => {
+          setUnavailableProducts((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+        })
+        .finally(() => {
+          productLookupRef.current.delete(id);
+        });
+    }
+  }, [billProductIds, products, unavailableProducts, onProductsLoaded]);
+
+  const isProductUnavailable = (id) => {
+    const key = String(id || "");
+    return !!key && !getProduct(key) && !!unavailableProducts[key];
+  };
 
   const clearAmountEdit = (idx) =>
     setAmountEdits((prev) => {
@@ -1273,6 +1332,11 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
 
   const setRate = (idx, val) => {
     clearAmountEdit(idx);
+    const it = items[idx];
+    if (isCustomItem(it)) {
+      updateItem(idx, "unit_price", val);
+      return;
+    }
     updateItem(idx, "price_override", val);
   };
 
@@ -1282,7 +1346,12 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
     const qty = Number(it?.qty) || 0;
     const amount = Number(val);
     if (!it || val === "" || !Number.isFinite(amount) || qty <= 0) return;
-    updateItem(idx, "price_override", String(Math.round((amount / qty) * 100) / 100));
+    const rate = String(Math.round((amount / qty) * 100) / 100);
+    if (isCustomItem(it)) {
+      updateItem(idx, "unit_price", rate);
+      return;
+    }
+    updateItem(idx, "price_override", rate);
   };
 
   const resetRate = (idx) => {
@@ -1312,7 +1381,10 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
         i === idx
           ? {
               ...it,
+              custom: false,
               product_id: pid,
+              name: "",
+              unit: "",
               sale_unit_id: prod?.unit_id ? String(prod.unit_id) : it.sale_unit_id,
               price_override: undefined,
               _qtyTouched: false,
@@ -1328,6 +1400,7 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
     setAmountEdits({});
     const existingIdx = items.findIndex(
       (it) =>
+        !isCustomItem(it) &&
         String(it.product_id) === String(prod.id) &&
         String(it.sale_unit_id || "") === String(prod.unit_id || "")
     );
@@ -1335,6 +1408,7 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
     setItems((prev) => {
       const existing = prev.find(
         (it) =>
+          !isCustomItem(it) &&
           String(it.product_id) === String(prod.id) &&
           String(it.sale_unit_id || "") === String(prod.unit_id || "")
       );
@@ -1349,8 +1423,31 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
             : it
         );
       }
-      return [{ product_id: String(prod.id), qty: "1", sale_unit_id: String(prod.unit_id || "") }, ...prev];
+      return [{ custom: false, product_id: String(prod.id), qty: "1", sale_unit_id: String(prod.unit_id || "") }, ...prev];
     });
+  };
+
+  const addCustomItemToBill = () => {
+    if (itemsLocked) {
+      setError("This bill has returned items, so its lines are locked.");
+      return;
+    }
+    const name = String(customDraft.name || "").trim();
+    const qty = Number(customDraft.qty || 1);
+    const rate = Number(customDraft.rate || 0);
+    const profit = customDraft.profit === "" ? 0 : Number(customDraft.profit);
+    if (!name) { setError("Custom item name is required"); return; }
+    if (!Number.isFinite(qty) || qty <= 0) { setError("Custom item quantity must be greater than 0"); return; }
+    if (!Number.isFinite(rate) || rate < 0) { setError("Custom item rate must be 0 or more"); return; }
+    if (!Number.isFinite(profit)) { setError("Custom item profit is invalid"); return; }
+    setError(null);
+    setAmountEdits({});
+    setActiveLine(0);
+    setItems((prev) => [
+      { custom: true, product_id: "", name, unit: String(customDraft.unit || "").trim(), qty: String(Math.round(qty * 1000000) / 1000000), sale_unit_id: "", unit_price: Math.round(rate * 100) / 100, market_price: 0, price_override: Math.round(rate * 100) / 100, profit_per_unit: Math.round(profit * 100) / 100, _qtyTouched: true },
+      ...prev
+    ]);
+    setCustomDraft({ name: "", qty: "1", unit: "", rate: "", profit: "" });
   };
 
   const quickSelect = (pid) => {
@@ -1358,6 +1455,91 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
     setQuickAdd("");
     if (!prod) return;
     addProductToBill(prod);
+  };
+
+  const resolveProductForLine = async (id) => {
+    let prod = getProduct(id) || (await api.product(id).catch(() => null));
+    if (!prod) return null;
+    onProductsLoaded?.(prod);
+    return prod;
+  };
+
+  const addKitToBill = async (kitId) => {
+    if (itemsLocked) {
+      setError("This bill has returned items, so its lines are locked.");
+      return false;
+    }
+    const id = Number(kitId);
+    if (!Number.isInteger(id) || id <= 0) return false;
+    const multiplierRaw = window.prompt("Kit quantity", "1");
+    if (multiplierRaw === null) return false;
+    const multiplier = Number(String(multiplierRaw).trim() || "1");
+    if (!Number.isFinite(multiplier) || multiplier <= 0) {
+      setError("Kit quantity must be greater than 0.");
+      return false;
+    }
+    setKitBusy(true);
+    setError(null);
+    try {
+      const kit = await api.kit(id);
+      const kitItems = Array.isArray(kit?.items) ? kit.items : [];
+      if (!kitItems.length) {
+        setError(`${kit?.name || "Kit"} has no components.`);
+        return false;
+      }
+      const resolved = [];
+      for (const it of kitItems) {
+        const prod = await resolveProductForLine(it.product_id);
+        if (!prod) {
+          setError(`A kit component product (${it.product_name || it.product_id}) could not be loaded.`);
+          return false;
+        }
+        if (Number(prod.selling_price) <= 0) {
+          setError(`${prod.name} has no selling price. Set a price before adding this kit.`);
+          return false;
+        }
+        const qty = Math.round((Number(it.qty) || 0) * multiplier * 1000000) / 1000000;
+        if (!(qty > 0)) {
+          setError(`Invalid quantity for ${prod.name} in kit.`);
+          return false;
+        }
+        resolved.push({ prod, qty });
+      }
+
+      setAmountEdits({});
+      setItems((prev) => {
+        let next = [...prev];
+        let focusIdx = null;
+        for (const { prod, qty } of resolved) {
+          const existingIdx = next.findIndex(
+            (row) =>
+              String(row.product_id) === String(prod.id) &&
+              String(row.sale_unit_id || "") === String(prod.unit_id || "")
+          );
+          if (existingIdx >= 0) {
+            const row = next[existingIdx];
+            next[existingIdx] = {
+              ...row,
+              qty: String(Math.round(((Number(row.qty) || 0) + qty) * 1000000) / 1000000),
+              _qtyTouched: true
+            };
+            if (focusIdx === null) focusIdx = existingIdx;
+          } else {
+            next = [{ product_id: String(prod.id), qty: String(qty), sale_unit_id: String(prod.unit_id || ""), _qtyTouched: true }, ...next];
+            focusIdx = 0;
+          }
+        }
+        if (focusIdx !== null) setActiveLine(focusIdx);
+        return next;
+      });
+      return true;
+    } catch (e) {
+      setError(e.message || "Failed to add kit");
+      return false;
+    } finally {
+      setKitBusy(false);
+      setKitQuickAdd("");
+    }
   };
 
   const scanProduct = async (code, { quiet = false } = {}) => {
@@ -1383,6 +1565,21 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
       return true;
     } catch (e) {
       if (!quiet) setError(e.message);
+      return false;
+    }
+  };
+
+  const scanKit = async (code, { quiet = false } = {}) => {
+    if (itemsLocked) {
+      if (!quiet) setError("This bill has returned items, so its lines are locked.");
+      return false;
+    }
+    try {
+      const kit = await api.kitLookup(code);
+      if (!kit?.id) return false;
+      return await addKitToBill(kit.id);
+    } catch (e) {
+      if (!quiet) setError(e.message || "Kit not found");
       return false;
     }
   };
@@ -1473,6 +1670,29 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
     [allCustomers, customerId]
   );
 
+  const selectedCustomerUnavailable =
+    !!customerId && !selectedCustomer && !!unavailableCustomers[String(customerId)];
+  const selectedCustomerLoading =
+    !!customerId && !selectedCustomer && !selectedCustomerUnavailable;
+
+  useEffect(() => {
+    if (!customerId || selectedCustomer) return;
+    const id = String(customerId);
+    if (unavailableCustomers[id] || customerLookupRef.current.has(id)) return;
+    customerLookupRef.current.add(id);
+    api.customer(id)
+      .then((customer) => {
+        if (customer) onCustomersLoaded?.(customer);
+        else setUnavailableCustomers((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+      })
+      .catch(() => {
+        setUnavailableCustomers((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+      })
+      .finally(() => {
+        customerLookupRef.current.delete(id);
+      });
+  }, [customerId, selectedCustomer, unavailableCustomers, onCustomersLoaded]);
+
   const scanCustomer = async (code, { quiet = false } = {}) => {
     const trimmed = String(code || "").trim();
     if (!trimmed) return false;
@@ -1518,11 +1738,13 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
     Number.isFinite(Number(it.price_override));
 
   const priceOf = (it) => {
+    if (isCustomItem(it)) return Math.max(0, Number(it.unit_price) || 0);
     if (itemsLocked) return Number(it.unit_price) || 0;
     if (hasPriceOverride(it)) return Math.max(0, Number(it.price_override) || 0);
     return finalPriceOf(getProduct(it.product_id));
   };
   const availableOf = (it) => {
+    if (isCustomItem(it)) return Number.POSITIVE_INFINITY;
     const p = getProduct(it.product_id);
     if (!p) return 0;
     const factor = Number(p.unit_factor);
@@ -1533,8 +1755,10 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
     const unused = Math.max(0, allowance - (Number(p.oversold_qty) || 0));
     return Math.round((Math.max(0, Number(p.stock) || 0) + unused) * 1000000) / 1000000;
   };
-  const marketOf = (it) =>
-    itemsLocked ? Number(it.market_price) || 0 : Number(getProduct(it.product_id)?.market_price) || 0;
+  const marketOf = (it) => {
+    if (isCustomItem(it)) return 0;
+    return itemsLocked ? Number(it.market_price) || 0 : Number(getProduct(it.product_id)?.market_price) || 0;
+  };
 
   const lineTotal = (it) =>
     Math.round(priceOf(it) * (Number(it.qty) || 0) * 100) / 100;
@@ -1655,6 +1879,18 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
       .map(productOptionFor);
   };
 
+  const searchKitOptions = async (query) => {
+    const rows = await api.kits({ q: query, active: "true" });
+    const list = Array.isArray(rows) ? rows : [];
+    return list.slice(0, 30).map((k) => ({
+      value: String(k.id),
+      label: k.name,
+      hint: [k.sku ? `SKU ${k.sku}` : null, k.barcode ? `Barcode ${k.barcode}` : null, `${Number(k.item_count || 0)} items`]
+        .filter(Boolean)
+        .join(" · ")
+    }));
+  };
+
   const searchCustomerOptions = async (query) => {
     const rows = await api.customerSearch(query, 30);
     onCustomersLoaded?.(rows);
@@ -1668,9 +1904,33 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
 
   const submitSale = async (overrides = {}) => {
     if (submittingRef.current || saving) return;
-    const validItems = items.filter((it) => it.product_id);
+    const validItems = items.filter((it) => (isCustomItem(it) ? String(it.name || "").trim() : it.product_id));
     if (!itemsLocked && validItems.length === 0) {
-      setError("Add at least one product");
+      setError("Add at least one item");
+      return;
+    }
+    if (!itemsLocked && validItems.some((it) => isCustomItem(it) && !String(it.name || "").trim())) {
+      setError("Custom item name is required");
+      return;
+    }
+    if (!itemsLocked && validItems.some((it) => isCustomItem(it) && (!(Number(it.qty) > 0) || Number(it.unit_price) < 0 || !Number.isFinite(Number(it.unit_price))))) {
+      setError("Custom item qty/rate is invalid");
+      return;
+    }
+    if (!itemsLocked && validItems.some((it) => !isCustomItem(it) && !getProduct(it.product_id))) {
+      setError(
+        validItems.some((it) => !isCustomItem(it) && isProductUnavailable(it.product_id))
+          ? "Replace or remove unavailable products before saving."
+          : "Product details are still loading. Please try again."
+      );
+      return;
+    }
+    if (customerId && !selectedCustomer) {
+      setError(
+        selectedCustomerUnavailable
+          ? "Choose another customer or clear the unavailable customer before saving."
+          : "Customer details are still loading. Please try again."
+      );
       return;
     }
     submittingRef.current = true;
@@ -1683,12 +1943,23 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
         note: note.trim() || null
       };
       if (!itemsLocked) {
-        payload.items = [...validItems].reverse().map((it) => ({
-          product_id: Number(it.product_id),
-          qty: Number(it.qty) || 1,
-          sale_unit_id: it.sale_unit_id || null,
-          ...(hasPriceOverride(it) ? { unit_price: Number(it.price_override) } : {})
-        }));
+        payload.items = [...validItems].reverse().map((it) =>
+          isCustomItem(it)
+            ?               {
+                custom: true,
+                name: String(it.name || "").trim(),
+                qty: Number(it.qty) || 1,
+                unit: String(it.unit || "").trim(),
+                rate: Math.max(0, Number(it.unit_price) || 0),
+                profit: Number.isFinite(Number(it.profit_per_unit)) ? Number(it.profit_per_unit) : 0
+              }
+            : {
+                product_id: Number(it.product_id),
+                qty: Number(it.qty) || 1,
+                sale_unit_id: it.sale_unit_id || null,
+                ...(hasPriceOverride(it) ? { unit_price: Number(it.price_override) } : {})
+              }
+        );
       }
       if (!isEdit) {
         payload.voucher_code = voucherApp ? voucherApp.code : null;
@@ -1746,13 +2017,15 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
     }
     if (/^\d{4,6}$/.test(code)) {
       if (await scanCustomer(code, { quiet: true })) return;
+      if (await scanKit(code, { quiet: true })) return;
       if (await scanProduct(code, { quiet: true })) return;
-      setError("No customer or product found for that code");
+      setError("No customer, kit, or product found for that code");
       return;
     }
+    if (await scanKit(code, { quiet: true })) return;
     if (await scanProduct(code, { quiet: true })) return;
     if (await scanCustomer(code, { quiet: true })) return;
-    setError("No customer or product found for that code");
+    setError("No customer, kit, or product found for that code");
   };
 
   const handleSubmit = (e) => {
@@ -1766,7 +2039,29 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
   });
 
   const renderProductCell = (it, idx) => {
-    const overStock = it.product_id && Number(it.qty) > availableOf(it);
+    if (isCustomItem(it)) {
+      return (
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <Input
+              value={it.name || ""}
+              disabled={itemsLocked}
+              onChange={(e) => updateItem(idx, "name", e.target.value)}
+              placeholder="Item name"
+              className="!py-2"
+            />
+            <span className="shrink-0 rounded-lg bg-amber-50 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-amber-700 ring-1 ring-amber-200">
+              Ad-hoc
+            </span>
+          </div>
+          <p className="mt-1 text-[11px] text-slate-400">Bill-only item · no stock/product record</p>
+        </div>
+      );
+    }
+    const product = getProduct(it.product_id);
+    const unavailable = isProductUnavailable(it.product_id);
+    const loading = !!it.product_id && !product && !unavailable;
+    const overStock = product && it.product_id && Number(it.qty) > availableOf(it);
     return (
       <div className="min-w-0 flex-1">
         <SearchableSelect
@@ -1774,19 +2069,29 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
           onChange={(e) => handleRowProduct(idx, e.target.value)}
           options={[]}
           loadOptions={searchProductOptions}
-          selectedLabel={(() => {
-            const p = getProduct(it.product_id);
-            return p ? productOptionFor(p).label : "";
-          })()}
+          selectedLabel={
+            product
+              ? productOptionFor(product).label
+              : unavailable
+                ? "Unavailable product — choose a replacement"
+                : loading
+                  ? "Loading product…"
+                  : ""
+          }
           placeholder="Select product"
           searchPlaceholder="Search or scan barcode..."
           onBarcode={handleBillScan}
           disabled={itemsLocked}
         />
+        {unavailable && (
+          <p className="mt-1 text-[11px] font-medium text-rose-600">
+            This product no longer exists. Choose another product or remove this line.
+          </p>
+        )}
         {overStock && (
           <p className="mt-1 text-[11px] font-medium text-amber-600">
             Only {fmtQty(availableOf(it))}
-            {getProduct(it.product_id)?.unit ? ` ${getProduct(it.product_id).unit}` : ""} available
+            {product.unit ? ` ${product.unit}` : ""} available
           </p>
         )}
       </div>
@@ -1827,12 +2132,33 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
             <Plus className="h-4 w-4" />
           </button>
         </div>
-        {unit && <span className="w-8 text-xs font-medium text-slate-400">{unit.short_name}</span>}
+        {isCustomItem(it) ? (
+          <span className="w-10 text-xs font-medium text-slate-400">{it.unit || "—"}</span>
+        ) : (
+          unit && <span className="w-8 text-xs font-medium text-slate-400">{unit.short_name}</span>
+        )}
       </div>
     );
   };
 
   const renderRate = (it, idx) => {
+    if (isCustomItem(it)) {
+      return (
+        <div className="flex flex-col items-end gap-0.5">
+          <input
+            type="number"
+            min="0"
+            step="0.01"
+            value={String(it.unit_price ?? "")}
+            disabled={itemsLocked}
+            onChange={(e) => setRate(idx, e.target.value)}
+            className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-sm text-slate-700 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-400"
+            aria-label="Rate"
+          />
+          <p className="text-[10px] font-medium text-amber-600">manual rate</p>
+        </div>
+      );
+    }
     const p = getProduct(it.product_id);
     const overridden = hasPriceOverride(it);
     const hasDraft = it.price_override !== undefined && it.price_override !== null;
@@ -1865,10 +2191,7 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
             {selectedCustomer?.category_name || "Special"} price
           </p>
         ) : usesStandardPrice(p) ? (
-          <p
-            className="text-[10px] font-medium text-slate-400"
-            title={`No ${selectedCustomer?.category_name} price set for this product`}
-          >
+          <p className="text-[10px] font-medium text-slate-400" title={`No ${selectedCustomer?.category_name} price set for this product`}>
             standard price
           </p>
         ) : null}
@@ -1877,8 +2200,10 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
   };
 
   const renderAmount = (it, idx) => {
-    const p = getProduct(it.product_id);
-    const value = amountEdits[idx] !== undefined ? amountEdits[idx] : p ? String(lineTotal(it)) : "";
+    const custom = isCustomItem(it);
+    const p = custom ? null : getProduct(it.product_id);
+    const value = amountEdits[idx] !== undefined ? amountEdits[idx] : (custom || p) ? String(lineTotal(it)) : "";
+    const overStock = !custom && p && it.product_id && Number(it.qty) > availableOf(it);
     return (
       <div className="flex flex-col items-end gap-0.5">
         <input
@@ -1886,16 +2211,31 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
           min="0"
           step="0.01"
           value={value}
-          disabled={itemsLocked || !p}
+          disabled={itemsLocked || (!custom && !p)}
           onChange={(e) => setAmount(idx, e.target.value)}
           onBlur={() => clearAmountEdit(idx)}
           className={`w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-sm font-bold outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 disabled:text-slate-400 ${
-            it.product_id && Number(it.qty) > availableOf(it) ? "text-amber-600" : "text-slate-800"
+            overStock ? "text-amber-600" : "text-slate-800"
           }`}
           aria-label="Line amount"
         />
-        {p && lineSave(it) > 0 && (
-          <p className="text-[10px] font-semibold text-emerald-600">save {fmtMoney(lineSave(it))}</p>
+        {custom ? (
+          <div className="flex items-center gap-1">
+            <span className="text-[10px] text-slate-400">profit/u</span>
+            <input
+              type="number"
+              step="0.01"
+              value={String(it.profit_per_unit ?? 0)}
+              disabled={itemsLocked}
+              onChange={(e) => updateItem(idx, "profit_per_unit", e.target.value)}
+              className="w-16 rounded border border-slate-200 bg-white px-1 py-0.5 text-right text-[10px] text-slate-600 outline-none focus:border-indigo-400 disabled:bg-slate-50"
+              aria-label="Profit per unit"
+            />
+          </div>
+        ) : (
+          p && lineSave(it) > 0 && (
+            <p className="text-[10px] font-semibold text-emerald-600">save {fmtMoney(lineSave(it))}</p>
+          )
         )}
       </div>
     );
@@ -2021,11 +2361,23 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
                 ...(selectedCustomer ? [{ value: selectedCustomer.id, label: selectedCustomer.name }] : [])
               ]}
               loadOptions={searchCustomerOptions}
-              selectedLabel={selectedCustomer?.name || ""}
+              selectedLabel={
+                selectedCustomer?.name ||
+                (selectedCustomerUnavailable
+                  ? "Unavailable customer — choose a replacement"
+                  : selectedCustomerLoading
+                    ? "Loading customer…"
+                    : "")
+              }
               placeholder="Walk-in (no customer)"
               searchPlaceholder="Search or scan customer barcode..."
               onBarcode={handleBillScan}
             />
+            {selectedCustomerUnavailable && (
+              <p className="mt-1.5 rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-600">
+                This customer no longer exists. Choose another customer or clear this field.
+              </p>
+            )}
             {customerScanErr && (
               <p className="mt-1.5 rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-600">
                 {customerScanErr}
@@ -2169,7 +2521,7 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
             <div className="space-y-2">
               <BarcodeScanInput
                 onScan={handleBillScan}
-                placeholder="Scan a product or weight barcode…"
+                placeholder="Scan a product, kit, or weight barcode…"
               />
               <SearchableSelect
                 value={quickAdd}
@@ -2181,6 +2533,36 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
                 onBarcode={handleBillScan}
                 className="w-full"
               />
+              <div className="flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <SearchableSelect
+                    value={kitQuickAdd}
+                    onChange={(e) => { const v = e.target.value; setKitQuickAdd(v); if (v) addKitToBill(v); }}
+                    options={[{ value: "", label: "Select a kit to add (expands into items)" }]}
+                    loadOptions={searchKitOptions}
+                    placeholder="Search & add a kit…"
+                    searchPlaceholder="Search kit name / SKU / barcode…"
+                    onBarcode={(code) => scanKit(code)}
+                    className="w-full"
+                    disabled={kitBusy}
+                  />
+                </div>
+                {kitBusy && <span className="shrink-0 text-xs font-medium text-slate-400">Adding kit…</span>}
+              </div>
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-3">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">Custom item (bill-only)</p>
+                  <span className="text-[11px] text-amber-700/80">No stock/product record</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 md:grid-cols-[minmax(0,1.2fr)_5rem_5rem_6rem_6rem_auto]">
+                  <Input value={customDraft.name} onChange={(e) => setCustomDraft((d) => ({ ...d, name: e.target.value }))} placeholder="Item name" className="!py-2" />
+                  <Input type="number" min="0.000001" step="any" value={customDraft.qty} onChange={(e) => setCustomDraft((d) => ({ ...d, qty: e.target.value }))} placeholder="Qty" className="!py-2" />
+                  <Input value={customDraft.unit} onChange={(e) => setCustomDraft((d) => ({ ...d, unit: e.target.value }))} placeholder="Unit" className="!py-2" />
+                  <Input type="number" min="0" step="0.01" value={customDraft.rate} onChange={(e) => setCustomDraft((d) => ({ ...d, rate: e.target.value }))} placeholder="Rate" className="!py-2" />
+                  <Input type="number" step="0.01" value={customDraft.profit} onChange={(e) => setCustomDraft((d) => ({ ...d, profit: e.target.value }))} placeholder="Profit/unit" className="!py-2" />
+                  <Button type="button" variant="soft" onClick={addCustomItemToBill} className="!py-2">Add item</Button>
+                </div>
+              </div>
             </div>
           )}
 
@@ -2208,7 +2590,7 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
                   <tbody className="divide-y divide-slate-100">
                     {items.map((it, idx) => {
                       const p = getProduct(it.product_id);
-                      const overStock = it.product_id && Number(it.qty) > availableOf(it);
+                      const overStock = p && it.product_id && Number(it.qty) > availableOf(it);
                       return (
                         <tr
                           key={idx}
@@ -2223,14 +2605,18 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
                           </td>
                           <td className="px-3 py-2 align-top">{renderQty(it, idx)}</td>
                           <td className="px-3 py-2 align-top">
-                            <SearchableSelect
-                              value={it.sale_unit_id}
-                              onChange={(e) => updateItem(idx, "sale_unit_id", e.target.value)}
-                              options={[{ value: "", label: "Unit" }, ...units.map((u) => ({ value: u.id, label: u.short_name }))]}
-                              placeholder="Unit"
-                              searchPlaceholder="Search units..."
-                              disabled={itemsLocked}
-                            />
+                            {isCustomItem(it) ? (
+                              <Input value={it.unit || ""} disabled={itemsLocked} onChange={(e) => updateItem(idx, "unit", e.target.value)} placeholder="Unit" className="!py-2" />
+                            ) : (
+                              <SearchableSelect
+                                value={it.sale_unit_id}
+                                onChange={(e) => updateItem(idx, "sale_unit_id", e.target.value)}
+                                options={[{ value: "", label: "Unit" }, ...units.map((u) => ({ value: u.id, label: u.short_name }))]}
+                                placeholder="Unit"
+                                searchPlaceholder="Search units..."
+                                disabled={itemsLocked}
+                              />
+                            )}
                           </td>
                           <td className="px-3 py-2 text-right align-top">
                             {marketOf(it) > 0 ? (
@@ -2265,7 +2651,7 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
               <div className="space-y-3 md:hidden">
                 {items.map((it, idx) => {
                   const p = getProduct(it.product_id);
-                  const overStock = it.product_id && Number(it.qty) > availableOf(it);
+                  const overStock = p && it.product_id && Number(it.qty) > availableOf(it);
                   return (
                     <div
                       key={idx}
@@ -2295,15 +2681,19 @@ function NewSaleModal({ sale, products, customers, units, onProductsLoaded, onCu
                       </div>
                       <div className="mt-3 flex items-center justify-between gap-3">
                         {renderQty(it, idx)}
-                        <SearchableSelect
-                          value={it.sale_unit_id}
-                          onChange={(e) => updateItem(idx, "sale_unit_id", e.target.value)}
-                          options={[{ value: "", label: "Unit" }, ...units.map((u) => ({ value: u.id, label: u.short_name }))]}
-                          placeholder="Unit"
-                          searchPlaceholder="Search units..."
-                          className="w-32"
-                          disabled={itemsLocked}
-                        />
+                        {isCustomItem(it) ? (
+                          <Input value={it.unit || ""} disabled={itemsLocked} onChange={(e) => updateItem(idx, "unit", e.target.value)} placeholder="Unit" className="!py-2 w-28" />
+                        ) : (
+                          <SearchableSelect
+                            value={it.sale_unit_id}
+                            onChange={(e) => updateItem(idx, "sale_unit_id", e.target.value)}
+                            options={[{ value: "", label: "Unit" }, ...units.map((u) => ({ value: u.id, label: u.short_name }))]}
+                            placeholder="Unit"
+                            searchPlaceholder="Search units..."
+                            className="w-32"
+                            disabled={itemsLocked}
+                          />
+                        )}
                       </div>
                       <div className="mt-2 flex items-start justify-between gap-3">
                         <div className="min-w-0 flex-1 text-xs">

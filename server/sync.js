@@ -179,6 +179,7 @@ const SPECS = [
       "ALTER TABLE sales ADD COLUMN IF NOT EXISTS tax NUMERIC(14,2) NOT NULL DEFAULT 0",
       "ALTER TABLE sales ADD COLUMN IF NOT EXISTS customer_name TEXT DEFAULT ''",
       "ALTER TABLE sales ADD COLUMN IF NOT EXISTS customer_phone TEXT DEFAULT ''",
+      "ALTER TABLE sales ADD COLUMN IF NOT EXISTS customer_address TEXT DEFAULT ''",
       "ALTER TABLE sales ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'counter'",
       "ALTER TABLE sales ADD COLUMN IF NOT EXISTS online_customer_name TEXT DEFAULT ''",
       "ALTER TABLE sales ADD COLUMN IF NOT EXISTS online_customer_phone TEXT DEFAULT ''",
@@ -200,6 +201,7 @@ const SPECS = [
     ],
     refs: { sale_id: "sales", product_id: "products", product_pack_id: "product_packs", unit_id: "measuring_units" },
     addColumns: [
+      "ALTER TABLE sale_items ALTER COLUMN product_id DROP NOT NULL",
       "ALTER TABLE sale_items ADD COLUMN IF NOT EXISTS product_name TEXT DEFAULT ''",
       "ALTER TABLE sale_items ADD COLUMN IF NOT EXISTS unit_name TEXT DEFAULT ''",
       "ALTER TABLE sale_items ADD COLUMN IF NOT EXISTS line_total NUMERIC(14,2) NOT NULL DEFAULT 0"

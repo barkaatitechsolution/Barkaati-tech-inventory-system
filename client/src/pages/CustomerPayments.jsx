@@ -19,10 +19,8 @@ import DraftBanner from "../components/DraftBanner.jsx";
 import { Field, Input, Textarea, Button } from "../components/Field.jsx";
 import { fmtDate, fmtDateTime, fmtMoney } from "../lib/format";
 import { useFormDraft, useDraftReopen } from "../lib/formDraft.js";
-import {
-  printCustomerPaymentReceipt58,
-  printCustomerPaymentStatement
-} from "../lib/receipt.js";
+import { printCustomerPaymentStatement } from "../lib/receipt.js";
+import { printCustomerPaymentReceiptOnLaptop } from "../lib/printRemote.js";
 import { getStoreInfo } from "../lib/storeInfo.js";
 
 const METHODS = [
@@ -214,9 +212,55 @@ export default function CustomerPayments({ action, onActionConsumed }) {
     setError(null);
     try {
       const data = await loadPrintData();
-      printCustomerPaymentReceipt58(getStoreInfo(), selected, data.bills, data.payments);
+      setToast("Sending payment receipt to the printer…");
+      await printCustomerPaymentReceiptOnLaptop(
+        getStoreInfo(),
+        selected,
+        data.bills,
+        data.payments
+      );
+      setToast("Payment receipt sent to the printer");
     } catch (e) {
-      setError(e.message);
+      setError(e.message || "Could not print payment receipt");
+    } finally {
+      setPrinting(null);
+    }
+  };
+
+  const printPayment = async (payment) => {
+    const customerName = payment.customer_name || payment.customer || "Walk-in";
+    setPrinting(`payment:${payment.id}`);
+    setError(null);
+    try {
+      const detail = await api.sale(payment.sale_id);
+      const total = Number(detail.total) || 0;
+      const paid = Number(detail.paid) || 0;
+      const bills = [
+        {
+          id: detail.id,
+          invoice_no: detail.invoice_no || payment.invoice_no,
+          total,
+          paid,
+          due: round2(total - paid),
+          created_at: detail.created_at
+        }
+      ];
+      const customer = {
+        name: customerName,
+        phone: payment.customer_phone || detail.customer_phone || ""
+      };
+      const payments = [
+        {
+          ...payment,
+          customer_name: customerName,
+          method_label: METHOD_LABEL[payment.method] || payment.method
+        }
+      ];
+      setToast("Sending payment receipt to the printer…");
+      await printCustomerPaymentReceiptOnLaptop(getStoreInfo(), customer, bills, payments);
+      setToast("Payment receipt sent to the printer");
+    } catch (e) {
+      setError(e.message || "Could not print payment receipt");
     } finally {
       setPrinting(null);
     }
@@ -517,8 +561,17 @@ export default function CustomerPayments({ action, onActionConsumed }) {
                       </span>
                       {p.note && <span className="text-[11px] italic text-slate-400">"{p.note}"</span>}
                       <button
+                        onClick={() => printPayment(p)}
+                        disabled={!!printing}
+                        className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-400 transition hover:bg-indigo-50 hover:text-indigo-600 disabled:opacity-50"
+                        title="Print payment receipt"
+                      >
+                        <Printer className="h-3 w-3" />
+                        {printing === `payment:${p.id}` ? "Sending…" : "Print"}
+                      </button>
+                      <button
                         onClick={() => setUndoing(p)}
-                        className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
                       >
                         <Undo2 className="h-3 w-3" />
                         Reverse

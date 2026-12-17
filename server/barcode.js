@@ -230,11 +230,10 @@ export function customerLabelsHTML(store = {}, customers = [], options = {}) {
   customers.forEach((customer) => {
     if (!customer || typeof customer !== "object" || Array.isArray(customer)) return;
     const code = String(customer.barcode || "").trim();
-    const cardNo = String(customer.card_no || "").trim();
     const svg = code
       ? barcodeSvg(code, {
-          height: 60,
-          width: 2,
+          height: 44,
+          width: 1.6,
           displayValue: false,
           margin: 0,
           stretch: true
@@ -242,15 +241,13 @@ export function customerLabelsHTML(store = {}, customers = [], options = {}) {
       : "";
     for (let i = 0; i < copies; i += 1) {
       labels.push(`
+        <div class="tear-space"></div>
         <div class="label">
-          <div class="store">${escapeHTML(name)}</div>
-          <div class="card-title">Membership Card</div>
           <div class="name">${escapeHTML(customer.name || "—")}</div>
           ${customer.phone ? `<div class="phone">${escapeHTML(customer.phone)}</div>` : ""}
-          ${cardNo ? `<div class="cardno">Card No. ${escapeHTML(cardNo)}</div>` : ""}
           <div class="barcode">${svg || `<span class="missing">No barcode</span>`}</div>
-          ${code ? `<div class="code">${escapeHTML(code)}</div>` : ""}
-        </div>`);
+        </div>
+        <div class="tear-space tear-bottom"></div>`);
     }
   });
 
@@ -264,6 +261,7 @@ export function customerLabelsHTML(store = {}, customers = [], options = {}) {
 <meta charset="utf-8">
 <title>Customer Cards — ${escapeHTML(name)}</title>
 <style>
+  @page { size: 50mm auto; margin: 0; }
   * { box-sizing: border-box; }
   html, body {
     margin: 0;
@@ -278,57 +276,42 @@ export function customerLabelsHTML(store = {}, customers = [], options = {}) {
     width: 50mm;
     margin: 0 auto;
   }
+  .tear-space {
+    width: 50mm;
+    height: 16px;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  .tear-bottom {
+    height: 32px;
+  }
   .label {
     width: 50mm;
-    padding: 1.8mm;
+    padding: 0.8mm 1mm;
     text-align: center;
-    border: 0.4mm solid #000;
-    border-radius: 1.5mm;
+    border: 0.2mm solid #000;
+    border-radius: 0.8mm;
     page-break-inside: avoid;
     break-inside: avoid;
     overflow: hidden;
   }
-  .store {
-    font-size: 7.5px;
-    font-weight: bold;
-    letter-spacing: 1px;
-    text-transform: uppercase;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .card-title {
-    margin-top: 0.5mm;
-    font-size: 6.5px;
-    letter-spacing: 1.4px;
-    text-transform: uppercase;
-  }
   .name {
-    margin-top: 1mm;
-    font-size: 11.5px;
-    font-weight: bold;
-    line-height: 1.15;
-    max-height: 2.3em;
-    overflow: hidden;
-  }
-  .phone {
-    margin-top: 0.4mm;
-    font-size: 8.5px;
-    line-height: 1.2;
-  }
-  .cardno {
-    margin-top: 0.8mm;
     font-size: 10px;
     font-weight: bold;
-    letter-spacing: 1.2px;
+    line-height: 1.1;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .phone {
+    margin-top: 0.2mm;
+    font-size: 8px;
+    line-height: 1.1;
+  }
   .barcode {
-    margin: 1.8mm 0 0.8mm;
-    padding: 0 3mm;
-    height: 12mm;
+    margin: 0.8mm 0 0;
+    padding: 0 2mm;
+    height: 9mm;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -339,23 +322,15 @@ export function customerLabelsHTML(store = {}, customers = [], options = {}) {
     display: block;
   }
   .missing {
-    font-size: 8px;
-  }
-  .code {
-    font-size: 9px;
-    font-weight: bold;
-    letter-spacing: 0.6px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    font-size: 7px;
   }
   .cut {
     width: 50mm;
-    margin: 1mm auto 2mm;
-    padding-top: 1mm;
+    margin: calc(0.5mm + 8px) auto 0.8mm;
+    padding-top: 0.5mm;
     border-top: 1px dashed #000;
     text-align: center;
-    font-size: 7px;
+    font-size: 6px;
     letter-spacing: 0.5px;
     page-break-inside: avoid;
     break-inside: avoid;

@@ -64,6 +64,7 @@ const NAV_GROUPS = [
     items: [
       { key: "categories", label: "Categories", icon: Tags },
       { key: "products", label: "Product DB", icon: Package },
+      { key: "kits", label: "Kits", icon: Layers },
       { key: "weightBarcodes", label: "Weight Barcodes", icon: Barcode },
       { key: "stock", label: "Stock Levels", icon: Layers },
       { key: "stockRemoval", label: "Stock Removal", icon: PackageMinus },
@@ -136,6 +137,7 @@ const SEARCH_KEYWORDS = {
   employeeReports: "staff report attendance salary",
   categories: "category subcategory quality",
   products: "product item inventory catalogue barcode sku",
+  kits: "kit bundle combo pack set components products",
   weightBarcodes: "weight barcode label gram kg 500g 250g 1.5kg scale",
   stock: "stock inventory quantity levels",
   stockRemoval: "write off damage expired loss",

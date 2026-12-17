@@ -53,6 +53,7 @@ const Dashboard = lazy(pageLoaders.dashboard);
 const Reminders = lazy(pageLoaders.reminders);
 const Categories = lazy(pageLoaders.categories);
 const Products = lazy(pageLoaders.products);
+const Kits = lazy(pageLoaders.kits);
 const WeightBarcodes = lazy(pageLoaders.weightBarcodes);
 const StockLevels = lazy(pageLoaders.stock);
 const StockRemoval = lazy(pageLoaders.stockRemoval);
@@ -106,6 +107,11 @@ const PAGE_META = {
     title: "Product DB",
     subtitle: "Items, pricing, taxes and stock levels",
     icon: Package
+  },
+  kits: {
+    title: "Kits",
+    subtitle: "Bundle products into quick-add kits",
+    icon: Layers
   },
   weightBarcodes: {
     title: "Weight Barcodes",
@@ -335,6 +341,7 @@ const PAGES = {
   reminders: Reminders,
   categories: Categories,
   products: Products,
+  kits: Kits,
   weightBarcodes: WeightBarcodes,
   stock: StockLevels,
   stockRemoval: StockRemoval,

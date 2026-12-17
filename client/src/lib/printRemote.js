@@ -1,4 +1,5 @@
 import { api } from "../api.js";
+import { receiptCustomerAddress, receiptCustomerName } from "./receipt.js";
 
 // Send the receipt to the laptop's printer instead of calling window.print() on
 // this device. The phone and the laptop both run the same UI, but only the
@@ -6,9 +7,35 @@ import { api } from "../api.js";
 // actual printing.
 export async function printReceiptOnLaptop(sale, items, storeInfo) {
   return api.printReceipt({
-    sale,
+    sale: {
+      ...(sale || {}),
+      customer_name: receiptCustomerName(sale),
+      customer_phone:
+        sale?.customer_phone || sale?.online_customer_phone || sale?.phone || null,
+      customer_address: receiptCustomerAddress(sale)
+    },
     items: Array.isArray(items) ? items : [],
     storeInfo: storeInfo || {}
+  });
+}
+
+export async function printCustomerPaymentReceiptOnLaptop(storeInfo, customer, bills, payments) {
+  return api.printCustomerPaymentReceipt({
+    storeInfo: storeInfo || {},
+    customer: customer || {},
+    bills: Array.isArray(bills) ? bills : [],
+    payments: Array.isArray(payments) ? payments : []
+  });
+}
+
+export async function printStockReportOnLaptop(storeInfo, rows, meta = {}) {
+  return api.printStockReport({
+    storeInfo: storeInfo || {},
+    rows: Array.isArray(rows) ? rows : [],
+    meta: {
+      filterLabel: meta.filterLabel || "All stock",
+      search: meta.search || ""
+    }
   });
 }
 

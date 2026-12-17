@@ -256,6 +256,7 @@ export default function SupplierPurchases() {
     try {
       await api.createSupplierPurchase(data);
       await deleteDraft("purchases:new");
+      setProducts([]);
       setOpen(false);
       setToast("Purchase recorded");
       await load();
@@ -283,6 +284,7 @@ export default function SupplierPurchases() {
     try {
       await api.updateSupplierPurchase(id, data);
       await deleteDraft(`purchases:edit:${id}`);
+      setProducts([]);
       setEditPurchase(null);
       setViewPurchase(null);
       setToast("Purchase updated");

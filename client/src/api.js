@@ -218,6 +218,18 @@ const rawApi = {
     call("/security/toggle", { method: "PUT", body: JSON.stringify(data) }),
   printReceipt: (data) =>
     call("/print/receipt", { method: "POST", body: JSON.stringify(data), timeoutMs: 60000 }),
+  printCustomerPaymentReceipt: (data) =>
+    call("/print/customer-payment-receipt", {
+      method: "POST",
+      body: JSON.stringify(data),
+      timeoutMs: 60000
+    }),
+  printStockReport: (data) =>
+    call("/print/stock-report", {
+      method: "POST",
+      body: JSON.stringify(data),
+      timeoutMs: 60000
+    }),
   printBarcodeLabels: (data) =>
     call("/print/barcode-labels", { method: "POST", body: JSON.stringify(data), timeoutMs: 60000 }),
   printCustomerCards: (data) =>
@@ -238,6 +250,12 @@ const rawApi = {
     call("/weight-barcodes", { method: "POST", body: JSON.stringify(data) }),
   deleteWeightBarcode: (id) => call(`/weight-barcodes/${id}`, { method: "DELETE" }),
   weightBarcodeByCode: (code) => call(`/weight-barcodes/lookup/${encodeURIComponent(code)}`),
+  kits: (params) => call(`/kits${qs(params)}`),
+  kit: (id) => call(`/kits/${id}`),
+  kitLookup: (code) => call(`/kits/lookup/${encodeURIComponent(code)}`),
+  createKit: (data) => call("/kits", { method: "POST", body: JSON.stringify(data) }),
+  updateKit: (id, data) => call(`/kits/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  deleteKit: (id) => call(`/kits/${id}`, { method: "DELETE" }),
   product: (id) => call(`/products/${id}`),
   createProduct: (data) => call("/products", { method: "POST", body: JSON.stringify(data) }),
   updateProduct: (id, data) => call(`/products/${id}`, { method: "PUT", body: JSON.stringify(data) }),
@@ -270,6 +288,7 @@ const rawApi = {
   createStockRemoval: (data) => call("/stock-removals", { method: "POST", body: JSON.stringify(data) }),
   deleteStockRemoval: (id) => call(`/stock-removals/${id}`, { method: "DELETE" }),
   customers: () => call("/customers"),
+  customer: (id) => call(`/customers/${id}`),
   customersLight: () => call("/customers/light"),
   customerSearch: (q, limit = 30) => call(`/customers/search${qs({ q, limit })}`),
   customersPaged: (params) => call(`/customers/paged${qs(params)}`),

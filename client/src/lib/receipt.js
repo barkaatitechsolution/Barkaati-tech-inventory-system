@@ -3,6 +3,20 @@ import { fmtMoney, fmtDateTime, fmtDate, fmtQty } from "./format.js";
 
 const voucherCodeClass = (code) => (String(code || "").length > 4 ? " long-code" : "");
 
+export const receiptCustomerName = (sale) => {
+  const snapshot = String(sale?.customer_name || "").trim();
+  if (snapshot) return snapshot;
+  const current = String(sale?.customer || sale?.online_customer_name || "").trim();
+  if (current && !/^walk-?in$/i.test(current)) return current;
+  return "Walk-in Customer";
+};
+
+export const receiptCustomerAddress = (sale) => {
+  const snapshot = String(sale?.customer_address || "").trim();
+  if (snapshot) return snapshot;
+  return String(sale?.online_address || "").trim();
+};
+
 export function printReceipt(sale, items, storeInfo = {}) {
   const store = {
     name: storeInfo.name || "Royal Spicy Masala",
@@ -400,11 +414,12 @@ function buildReceipt58HTML(store, sale, items) {
   const paymentQr = salePaymentQr(store, sale, total, paid);
   const date = sale.created_at ? fmtDateTime(sale.created_at) : fmtDateTime(new Date());
   const invoiceNo = sale.invoice_no || (sale.id ? `#${sale.id}` : "");
+  const customerAddress = receiptCustomerAddress(sale);
   const rule = `<div class="rule"></div>`;
 
   const rows = list
     .map((it) => {
-      const name = it.product_name || "Item";
+      const name = it.product_name || it.name || "Item";
       const qty = Number(it.qty) || 0;
       const price = Number(it.unit_price) || 0;
       const amount = price * qty;
@@ -483,6 +498,7 @@ function buildReceipt58HTML(store, sale, items) {
     word-break: break-word;
   }
   .meta { font-size: 9px; font-weight: 600; line-height: 1.45; word-break: break-word; }
+  .addr { font-size: 8.5px; font-weight: 600; line-height: 1.35; word-break: break-word; margin-top: 0.3mm; }
   .doc { font-size: 11px; font-weight: 900; letter-spacing: 2px; }
 
   .rule {
@@ -624,7 +640,8 @@ function buildReceipt58HTML(store, sale, items) {
 
   <div class="kv"><span>Inv</span><span>${escapeHTML(invoiceNo)}</span></div>
   <div class="kv"><span>Date</span><span>${escapeHTML(date)}</span></div>
-  ${sale.customer_name ? `<div class="kv"><span>Cust</span><span>${escapeHTML(sale.customer_name)}</span></div>` : ""}
+  <div class="kv"><span>Cust</span><span>${escapeHTML(receiptCustomerName(sale))}</span></div>
+  ${customerAddress ? `<div class="c addr">Addr: ${escapeHTML(customerAddress)}</div>` : ""}
   ${sale.payment_mode ? `<div class="kv"><span>Pay</span><span>${escapeHTML(sale.payment_mode)}</span></div>` : ""}
 
   ${rule}
@@ -670,12 +687,13 @@ function buildReceiptHTML(store, sale, items) {
   const outstanding = total - paid;
   const paymentQr = salePaymentQr(store, sale, total, paid);
   const date = sale.created_at ? fmtDateTime(sale.created_at) : fmtDateTime(new Date());
+  const customerAddress = receiptCustomerAddress(sale);
 
   const bankInfo = storeBankText(store).join("<br>");
 
 const itemLines = items
     .map((it) => {
-      const name = it.product_name || "Item";
+      const name = it.product_name || it.name || "Item";
       const qty = Number(it.qty) || 0;
       const price = Number(it.unit_price) || 0;
       const mrp = Number(it.market_price) || 0;
@@ -956,6 +974,7 @@ const itemLines = items
   ${sale.customer && sale.customer !== "Walk-in" ? `
   <div class="customer-info">
     <span class="label">Customer:</span> ${escapeHTML(sale.customer)}
+    ${customerAddress ? `<br><span class="label">Address:</span> ${escapeHTML(customerAddress)}` : ""}
     ${sale.customer_phone ? `<br><span class="label">Phone:</span> ${escapeHTML(sale.customer_phone)}` : ""}
   </div>
   ` : ""}
@@ -1050,6 +1069,7 @@ function buildInvoiceA4HTML(store, sale, items) {
   const outstanding = total - paid;
   const paymentQr = salePaymentQr(store, sale, total, paid);
   const date = sale.created_at ? fmtDateTime(sale.created_at) : fmtDateTime(new Date());
+  const customerAddress = receiptCustomerAddress(sale);
   const bankLines = storeBankText(store);
   // Bank details flow onto a single long line (like the tagline) instead of a
   // boxed stack, so the header stays short and more product rows fit the page.
@@ -1063,7 +1083,7 @@ function buildInvoiceA4HTML(store, sale, items) {
 
   const itemRows = items
     .map((it, i) => {
-      const name = it.product_name || "Item";
+      const name = it.product_name || it.name || "Item";
       const qty = Number(it.qty) || 0;
       const price = Number(it.unit_price) || 0;
       const mrp = Number(it.market_price) || 0;
@@ -1569,6 +1589,7 @@ function buildInvoiceA4HTML(store, sale, items) {
   <div class="billto">
     <div class="label">Billed To</div>
     <div class="cname">${escapeHTML(sale.customer || "Walk-in")}</div>
+    ${customerAddress ? `<div class="sub">Addr: ${escapeHTML(customerAddress)}</div>` : ""}
     <div class="sub">
       ${sale.customer_phone ? `Ph: ${escapeHTML(sale.customer_phone)}&nbsp;&middot;&nbsp;` : ""}
       ${sale.note ? `Note: ${escapeHTML(sale.note)}` : ""}
@@ -2854,7 +2875,7 @@ export function printCustomerPaymentReceipt58(store = {}, customer = {}, bills =
   printHTML(buildCustomerPaymentReceipt58HTML(info, customer, bills, payments), PRINT_SIZES.thermal58);
 }
 
-function buildCustomerPaymentReceipt58HTML(store, customer, bills, payments) {
+export function buildCustomerPaymentReceipt58HTML(store, customer, bills, payments) {
   const billList = Array.isArray(bills) ? bills : [];
   const paymentList = [...(Array.isArray(payments) ? payments : [])].sort(
     (a, b) =>
@@ -3398,6 +3419,125 @@ function buildQuotationHTML(store, quote) {
     <div>Printed ${fmtDateTime(new Date())}</div>
   </div>
 </div>
+</body>
+</html>`;
+}
+
+export function buildStockReport58HTML(store = {}, rows = [], meta = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  const info = {
+    name: store.name || "Royal Spicy Masala",
+    address: store.address || "",
+    phone: store.phone || "",
+    ...store
+  };
+  const filterLabel = String(meta.filterLabel || "All stock").trim() || "All stock";
+  const search = String(meta.search || "").trim();
+  const rule = `<div class="rule"></div>`;
+
+  const statusFor = (row) => {
+    const stock = Number(row.stock) || 0;
+    const reorder = Number(row.reorder_level) || 0;
+    if (stock <= 0) return "OUT OF STOCK";
+    if (reorder > 0 && stock <= reorder) return "LOW";
+    return "IN STOCK";
+  };
+
+  const totals = list.reduce(
+    (acc, row) => {
+      const stock = Number(row.stock) || 0;
+      const reorder = Number(row.reorder_level) || 0;
+      acc.units += stock;
+      if (stock <= 0) acc.zero += 1;
+      else if (reorder > 0 && stock <= reorder) acc.low += 1;
+      return acc;
+    },
+    { units: 0, zero: 0, low: 0 }
+  );
+
+  const itemRows = list
+    .map(
+      (row, index) => `
+      <div class="item">
+        <div class="name">${index + 1}. ${escapeHTML(row.name || "Unnamed product")}</div>
+        <div class="line">
+          <span>${escapeHTML(fmtQty(row.stock))} ${escapeHTML(row.unit || "")}</span>
+          <span class="status">${statusFor(row)}</span>
+        </div>
+      </div>`
+    )
+    .join("");
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stock Report — ${escapeHTML(filterLabel)}</title>
+<style>
+  @page { size: 58mm auto; margin: 0; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html { width: 58mm; margin: 0; padding: 0; background: #fff; }
+  body {
+    width: 48mm;
+    margin: 0 auto;
+    padding: calc(8mm + 20px) 0 calc(14mm + 20px);
+    background: #fff;
+    font-family: "Courier New", "Consolas", Courier, monospace;
+    font-size: 10px;
+    line-height: 1.4;
+    font-weight: 700;
+    color: #000;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .c { text-align: center; }
+  .shop { font-size: 14px; font-weight: 900; line-height: 1.2; text-transform: uppercase; word-break: break-word; }
+  .meta { font-size: 9px; font-weight: 600; line-height: 1.45; word-break: break-word; }
+  .doc { font-size: 11px; font-weight: 900; letter-spacing: 2px; }
+  .rule { border-top: 1px dashed #000; margin: 1.6mm 0; }
+  .kv { display: flex; justify-content: space-between; gap: 1mm; font-size: 9.5px; font-weight: 700; }
+  .kv span:first-child { flex: 0 0 auto; }
+  .kv span:last-child { text-align: right; word-break: break-word; }
+  .total {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 900;
+    border-top: 1px solid #000;
+    border-bottom: 1px solid #000;
+    padding: 1.2mm 0;
+    margin: 1mm 0;
+    white-space: nowrap;
+  }
+  .item { margin-bottom: 1.4mm; page-break-inside: avoid; break-inside: avoid; }
+  .name { font-size: 9.5px; font-weight: 900; word-break: break-word; }
+  .line { display: flex; justify-content: space-between; gap: 1mm; font-size: 9px; font-weight: 700; }
+  .status { flex: 0 0 auto; font-size: 8.5px; font-weight: 900; letter-spacing: 0.3px; }
+  .foot { font-size: 9px; font-weight: 600; line-height: 1.5; word-break: break-word; }
+</style>
+</head>
+<body>
+  <div class="c shop">${escapeHTML(info.name || "Store")}</div>
+  ${info.address ? `<div class="c meta">${escapeHTML(info.address)}</div>` : ""}
+  ${info.phone ? `<div class="c meta">Ph: ${escapeHTML(info.phone)}</div>` : ""}
+  ${info.taxNo ? `<div class="c meta">GSTIN: ${escapeHTML(info.taxNo)}</div>` : ""}
+
+  ${rule}
+  <div class="c doc">STOCK REPORT</div>
+  ${rule}
+
+  <div class="kv"><span>Filter</span><span>${escapeHTML(filterLabel)}</span></div>
+  ${search ? `<div class="kv"><span>Search</span><span>${escapeHTML(search)}</span></div>` : ""}
+  <div class="kv"><span>Products</span><span>${list.length}</span></div>
+  <div class="kv"><span>Out of stock</span><span>${totals.zero}</span></div>
+  <div class="kv"><span>Low stock</span><span>${totals.low}</span></div>
+  <div class="total"><span>TOTAL UNITS</span><span>${escapeHTML(fmtQty(totals.units))}</span></div>
+
+  ${rule}
+  ${itemRows || '<div class="foot">No products matched this filter.</div>'}
+  ${rule}
+  <div class="c foot">Printed ${fmtDateTime(new Date())}</div>
+  <div class="c foot">End of report</div>
 </body>
 </html>`;
 }
