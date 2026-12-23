@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Banknote,
   Bell,
+  Building2,
   CalendarClock,
   CheckCircle2,
   ChevronRight,
@@ -61,6 +62,13 @@ const KINDS = [
     accent: "text-sky-600 bg-sky-50"
   },
   {
+    key: "facility_bill",
+    label: "Rent & Bills",
+    icon: Building2,
+    chip: "bg-rose-50 text-rose-700",
+    accent: "text-rose-600 bg-rose-50"
+  },
+  {
     key: "task",
     label: "Tasks",
     icon: ClipboardList,
@@ -86,6 +94,7 @@ const PAGE_TITLE = {
   customers: "Customers",
   purchases: "Supplier Purchases",
   cheques: "Cheques",
+  facilityBills: "Rent & Bills",
   tasks: "Tasks"
 };
 
@@ -119,7 +128,16 @@ const detailOf = (r) => {
     if (r.due_date) bits.push(`Clears ${fmtDate(r.due_date)}`);
     return bits.join(" · ") || "No clearing date set";
   }
-  return r.due_date ? `Due ${fmtDate(r.due_date)}` : "No due date set";
+  if (r.kind === "facility_bill") {
+    const bits = [];
+    if (r.meta?.period_month) bits.push(`Month: ${r.meta.period_month}`);
+    if (r.due_date) bits.push(`Due ${fmtDate(r.due_date)}`);
+    return bits.join(" · ") || "No due date set";
+  }
+  const bits = [];
+  if (r.meta?.priority) bits.push(`Priority: ${r.meta.priority}`);
+  if (r.due_date) bits.push(`Due ${fmtDate(r.due_date)}`);
+  return bits.join(" · ") || "No due date set";
 };
 
 export default function Reminders({ onNavigate }) {

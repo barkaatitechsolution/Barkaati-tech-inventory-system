@@ -32,7 +32,8 @@ import {
   CheckCircle2,
   CalendarDays,
   FileSpreadsheet,
-  Barcode
+  Barcode,
+  Building2
 } from "lucide-react";
 import Sidebar from "./components/Sidebar.jsx";
 import Topbar from "./components/Topbar.jsx";
@@ -67,6 +68,7 @@ const CustomerPayments = lazy(pageLoaders.customerPayments);
 const CompletedBills = lazy(pageLoaders.completedBills);
 const CallNotes = lazy(pageLoaders.callNotes);
 const Expenses = lazy(pageLoaders.expenses);
+const FacilityBills = lazy(pageLoaders.facilityBills);
 const Assets = lazy(pageLoaders.assets);
 const Reports = lazy(pageLoaders.reports);
 const MeasuringUnits = lazy(pageLoaders.units);
@@ -249,6 +251,13 @@ const PAGE_META = {
     description: "Capture every rupee going out by category so you always know where your money is spent.",
     features: ["Expense by category", "Recurring expenses", "Cash / Bank / Card", "Monthly totals"]
   },
+  facilityBills: {
+    title: "Rent & Bills",
+    subtitle: "Store/godown rent, electricity and monthly bills",
+    icon: Building2,
+    description: "Track monthly rent and utility bills by location, mark paid/partial, and sync paid amounts into Expenses.",
+    features: ["Store/Godown locations", "Monthly due tracking", "Paid/partial status", "Auto expense sync"]
+  },
   assets: {
     title: "Assets",
     subtitle: "Hardware, equipment and their value",
@@ -361,6 +370,7 @@ const PAGES = {
   completedBills: CompletedBills,
   callNotes: CallNotes,
   expenses: Expenses,
+  facilityBills: FacilityBills,
   assets: Assets,
   cheques: Cheques,
   reports: Reports,

@@ -6485,6 +6485,267 @@ router.post(
     })
   );
 
+  // ─── Rent & Facility Bills ──────────────────────────────────
+  const FACILITY_BILL_TYPES = ["Rent", "Electricity", "Water", "Internet", "Gas", "Maintenance", "Other"];
+  const facilityMonth = (value) => {
+    const s = String(value || "").trim();
+    const m = /^(\d{4})-(\d{2})/.exec(s);
+    if (!m) return null;
+    return `${m[1]}-${m[2]}-01`;
+  };
+  const money2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const facilityStatus = (due, paid) => {
+    const d = Math.max(0, money2(due));
+    const p = Math.max(0, money2(paid));
+    if (p <= 0) return "unpaid";
+    if (p + 0.009 < d) return "partial";
+    return "paid";
+  };
+  const facilityLabel = (bill) => {
+    const period = bill.period_month ? dstr(bill.period_month).slice(0, 7) : "";
+    return [bill.bill_type, bill.location_name, period].filter(Boolean).join(" · ");
+  };
+  const facilityExpensePayload = (bill) => {
+    const paid = Math.max(0, money2(bill.amount_paid));
+    if (paid <= 0) return null;
+    const desc = `Rent & Bills: ${facilityLabel(bill)}${bill.reference_no ? ` (Ref: ${bill.reference_no})` : ""}${bill.note ? ` - ${bill.note}` : ""}`;
+    return {
+      category: bill.bill_type || "Other",
+      amount: paid,
+      description: desc,
+      payment_method: bill.payment_method || "cash",
+      date: bill.paid_date || bill.due_date || dstr(bill.period_month) || todayStr()
+    };
+  };
+  async function syncFacilityBillExpense(client, bill) {
+    const payload = facilityExpensePayload(bill);
+    if (!payload) {
+      if (bill.expense_id) await client.query("DELETE FROM expenses WHERE id = $1", [bill.expense_id]);
+      return null;
+    }
+    if (bill.expense_id) {
+      const ex = await client.query("SELECT id FROM expenses WHERE id = $1", [bill.expense_id]);
+      if (ex.rows.length > 0) {
+        await client.query(
+          "UPDATE expenses SET category=$1, amount=$2, description=$3, payment_method=$4, date=$5 WHERE id=$6",
+          [payload.category, payload.amount, payload.description, payload.payment_method, payload.date, bill.expense_id]
+        );
+        return bill.expense_id;
+      }
+    }
+    const ins = await client.query(
+      "INSERT INTO expenses (category, amount, description, payment_method, date) VALUES ($1,$2,$3,$4,$5) RETURNING id",
+      [payload.category, payload.amount, payload.description, payload.payment_method, payload.date]
+    );
+    return ins.rows[0].id;
+  }
+  async function loadFacilityBill(client, id) {
+    const { rows } = await client.query(
+      `SELECT fb.*, fl.name AS location_ref_name
+       FROM facility_bills fb
+       LEFT JOIN facility_locations fl ON fl.id = fb.location_id
+       WHERE fb.id = $1`,
+      [id]
+    );
+    return rows[0] || null;
+  }
+  function normalizeFacilityBillBody(b = {}) {
+    const billType = String(b.bill_type || "").trim();
+    const periodMonth = facilityMonth(b.period_month);
+    const amountDue = money2(b.amount_due);
+    const amountPaid = Math.max(0, money2(b.amount_paid));
+    const dueDate = b.due_date ? dstr(b.due_date) : null;
+    const paidDate = b.paid_date ? dstr(b.paid_date) : null;
+    const paymentMethod = String(b.payment_method || "cash").trim() || "cash";
+    const referenceNo = String(b.reference_no || "").trim();
+    const note = String(b.note || "").trim();
+    const status = facilityStatus(amountDue, amountPaid);
+    if (!billType) throw new Error("Bill type is required");
+    if (!FACILITY_BILL_TYPES.includes(billType)) throw new Error("Invalid bill type");
+    if (!periodMonth) throw new Error("Billing month is required");
+    if (!(amountDue > 0)) throw new Error("Amount due must be greater than 0");
+    if (amountPaid < 0) throw new Error("Amount paid cannot be negative");
+    return {
+      bill_type: billType,
+      period_month: periodMonth,
+      amount_due: amountDue,
+      amount_paid: amountPaid,
+      status,
+      due_date: dueDate,
+      paid_date: paidDate,
+      payment_method: paymentMethod,
+      reference_no: referenceNo,
+      note
+    };
+  }
+
+  router.get(
+    "/facility-locations",
+    h(async (_req, res) => {
+      res.json((await pool.query("SELECT * FROM facility_locations ORDER BY name ASC, id ASC")).rows);
+    })
+  );
+
+  router.post(
+    "/facility-locations",
+    h(async (req, res) => {
+      const name = String(req.body?.name || "").trim();
+      if (!name) return res.status(400).json({ error: "Location name is required" });
+      const exists = await pool.query("SELECT id FROM facility_locations WHERE LOWER(name)=LOWER($1)", [name]);
+      if (exists.rows.length > 0) return res.status(409).json({ error: "Location already exists" });
+      const { rows } = await pool.query("INSERT INTO facility_locations (name) VALUES ($1) RETURNING *", [name]);
+      res.status(201).json(rows[0]);
+    })
+  );
+
+  router.put(
+    "/facility-locations/:id",
+    h(async (req, res) => {
+      const name = String(req.body?.name || "").trim();
+      if (!name) return res.status(400).json({ error: "Location name is required" });
+      const dup = await pool.query("SELECT id FROM facility_locations WHERE LOWER(name)=LOWER($1) AND id <> $2", [name, req.params.id]);
+      if (dup.rows.length > 0) return res.status(409).json({ error: "Location already exists" });
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const { rows } = await client.query("UPDATE facility_locations SET name=$1 WHERE id=$2 RETURNING *", [name, req.params.id]);
+        if (rows.length === 0) { await client.query("ROLLBACK"); return res.status(404).json({ error: "Location not found" }); }
+        await client.query("UPDATE facility_bills SET location_name=$1, updated_at=LOCALTIMESTAMP WHERE location_id=$2", [name, req.params.id]);
+        await client.query("COMMIT");
+        res.json(rows[0]);
+      } catch (e) {
+        await client.query("ROLLBACK");
+        throw e;
+      } finally {
+        client.release();
+      }
+    })
+  );
+
+  router.delete(
+    "/facility-locations/:id",
+    h(async (req, res) => {
+      const result = await pool.query("DELETE FROM facility_locations WHERE id=$1", [req.params.id]);
+      if (result.rowCount === 0) return res.status(404).json({ error: "Location not found" });
+      res.json({ deleted: true });
+    })
+  );
+
+  router.get(
+    "/facility-bills",
+    h(async (_req, res) => {
+      const { rows } = await pool.query(
+        `SELECT fb.*, fl.name AS location_ref_name
+         FROM facility_bills fb
+         LEFT JOIN facility_locations fl ON fl.id = fb.location_id
+         ORDER BY fb.period_month DESC, fb.due_date DESC NULLS LAST, fb.id DESC`
+      );
+      res.json(rows);
+    })
+  );
+
+  router.post(
+    "/facility-bills",
+    h(async (req, res) => {
+      const b = req.body || {};
+      let norm;
+      try { norm = normalizeFacilityBillBody(b); } catch (e) { return res.status(400).json({ error: e.message }); }
+      const locationId = b.location_id ? Number(b.location_id) : null;
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        let locationName = String(b.location_name || "").trim();
+        if (locationId) {
+          const loc = await client.query("SELECT name FROM facility_locations WHERE id=$1", [locationId]);
+          if (loc.rows.length === 0) { await client.query("ROLLBACK"); return res.status(400).json({ error: "Location not found" }); }
+          locationName = loc.rows[0].name;
+        }
+        if (!locationName) { await client.query("ROLLBACK"); return res.status(400).json({ error: "Location is required" }); }
+        const bill = {
+          ...norm,
+          location_id: locationId,
+          location_name: locationName,
+          expense_id: null
+        };
+        const expenseId = await syncFacilityBillExpense(client, bill);
+        const { rows } = await client.query(
+          `INSERT INTO facility_bills
+            (location_id, location_name, bill_type, period_month, amount_due, amount_paid, status, due_date, paid_date, payment_method, reference_no, note, expense_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+          [locationId, locationName, norm.bill_type, norm.period_month, norm.amount_due, norm.amount_paid, norm.status, norm.due_date, norm.paid_date, norm.payment_method, norm.reference_no, norm.note, expenseId]
+        );
+        await client.query("COMMIT");
+        res.status(201).json(await loadFacilityBill(pool, rows[0].id));
+      } catch (e) {
+        await client.query("ROLLBACK");
+        throw e;
+      } finally {
+        client.release();
+      }
+    })
+  );
+
+  router.put(
+    "/facility-bills/:id",
+    h(async (req, res) => {
+      const b = req.body || {};
+      let norm;
+      try { norm = normalizeFacilityBillBody(b); } catch (e) { return res.status(400).json({ error: e.message }); }
+      const locationId = b.location_id ? Number(b.location_id) : null;
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const existing = await loadFacilityBill(client, req.params.id);
+        if (!existing) { await client.query("ROLLBACK"); return res.status(404).json({ error: "Bill not found" }); }
+        let locationName = String(b.location_name || "").trim();
+        if (locationId) {
+          const loc = await client.query("SELECT name FROM facility_locations WHERE id=$1", [locationId]);
+          if (loc.rows.length === 0) { await client.query("ROLLBACK"); return res.status(400).json({ error: "Location not found" }); }
+          locationName = loc.rows[0].name;
+        }
+        if (!locationName) locationName = existing.location_name || "";
+        if (!locationName) { await client.query("ROLLBACK"); return res.status(400).json({ error: "Location is required" }); }
+        const bill = { ...norm, location_id: locationId, location_name: locationName, expense_id: existing.expense_id };
+        const expenseId = await syncFacilityBillExpense(client, bill);
+        await client.query(
+          `UPDATE facility_bills
+           SET location_id=$1, location_name=$2, bill_type=$3, period_month=$4, amount_due=$5, amount_paid=$6, status=$7,
+               due_date=$8, paid_date=$9, payment_method=$10, reference_no=$11, note=$12, expense_id=$13, updated_at=LOCALTIMESTAMP
+           WHERE id=$14`,
+          [locationId, locationName, norm.bill_type, norm.period_month, norm.amount_due, norm.amount_paid, norm.status, norm.due_date, norm.paid_date, norm.payment_method, norm.reference_no, norm.note, expenseId, req.params.id]
+        );
+        await client.query("COMMIT");
+        res.json(await loadFacilityBill(pool, req.params.id));
+      } catch (e) {
+        await client.query("ROLLBACK");
+        throw e;
+      } finally {
+        client.release();
+      }
+    })
+  );
+
+  router.delete(
+    "/facility-bills/:id",
+    h(async (req, res) => {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const existing = await loadFacilityBill(client, req.params.id);
+        if (!existing) { await client.query("ROLLBACK"); return res.status(404).json({ error: "Bill not found" }); }
+        if (existing.expense_id) await client.query("DELETE FROM expenses WHERE id=$1", [existing.expense_id]);
+        await client.query("DELETE FROM facility_bills WHERE id=$1", [req.params.id]);
+        await client.query("COMMIT");
+        res.json({ deleted: true });
+      } catch (e) {
+        await client.query("ROLLBACK");
+        throw e;
+      } finally {
+        client.release();
+      }
+    })
+  );
+
   // ─── Expenses ───────────────────────────────────────────────
   router.get(
     "/expenses",
@@ -6789,7 +7050,7 @@ router.post(
 
       // Four small reads, in parallel: each one is already an index-friendly
       // scan of its own table, and none of them touch the other three.
-      const [dueRows, purchaseRows, chequeRows, taskRows] = await Promise.all([
+      const [dueRows, purchaseRows, chequeRows, taskRows, facilityRows] = await Promise.all([
         // Money owed to the shop. Sales carry no due date, so these can't be
         // bucketed by "days remaining" — they land in the unscheduled bucket and
         // carry how long the oldest unpaid bill has been sitting instead.
@@ -6831,6 +7092,12 @@ router.post(
            FROM tasks t
            WHERE t.status IN ('pending', 'in_progress')
            ORDER BY t.due_date ASC NULLS LAST, t.id DESC`
+        ),
+        pool.query(
+          `SELECT fb.id, fb.location_name, fb.bill_type, fb.period_month, fb.amount_due, fb.amount_paid, fb.due_date, fb.status
+           FROM facility_bills fb
+           WHERE fb.amount_paid < fb.amount_due
+           ORDER BY fb.due_date ASC NULLS LAST, fb.period_month DESC, fb.id DESC`
         )
       ]);
 
@@ -6891,6 +7158,24 @@ router.post(
               supplier_name: q.supplier_name || "",
               customer_name: q.customer_name || ""
             }
+          )
+        );
+      }
+
+      for (const fb of facilityRows.rows) {
+        const due = Math.max(0, (Number(fb.amount_due) || 0) - (Number(fb.amount_paid) || 0));
+        const period = fb.period_month ? dstr(fb.period_month).slice(0, 7) : "";
+        const title = `${fb.bill_type || "Bill"}${fb.location_name ? ` · ${fb.location_name}` : ""}`;
+        reminders.push(
+          base(
+            "facility_bill",
+            fb.id,
+            title,
+            period ? `Rent & Bills · ${period}` : "Rent & Bills",
+            due,
+            fb.due_date,
+            "facilityBills",
+            { bill_type: fb.bill_type || "", location_name: fb.location_name || "", period_month: period, status: fb.status || "" }
           )
         );
       }

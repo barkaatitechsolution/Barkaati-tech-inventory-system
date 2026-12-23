@@ -37,7 +37,9 @@ const TABLE_ORDER = [
   "employees",
   "tasks",
   "assets",
+  "facility_locations",
   "expenses",
+  "facility_bills",
   "cheques",
   "business_documents"
 ];
@@ -253,7 +255,7 @@ SET standard_conforming_strings = on;
     }
     if (any) await write("\n");
 
-    const idCol = columns.find((c) => c.name === "id");
+    const idCol = columns.find((c) => c.name === "id" && serialKind(c.column_default));
     if (idCol) {
       await write(
         `SELECT pg_catalog.setval(pg_catalog.pg_get_serial_sequence(${sqlQuote(table)}, 'id'), GREATEST((SELECT COALESCE(MAX(id), 1) FROM ${ident(table)}), 1), true) FROM ${ident(table)};\n\n`

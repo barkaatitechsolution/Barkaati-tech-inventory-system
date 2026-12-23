@@ -35,7 +35,8 @@ import {
   CalendarDays,
   FileSpreadsheet,
   Search,
-  Barcode
+  Barcode,
+  Building2
 } from "lucide-react";
 import { useStoreInfo } from "../lib/storeInfo.js";
 
@@ -102,6 +103,7 @@ const NAV_GROUPS = [
     label: "Finance",
     items: [
       { key: "expenses", label: "Expenses", icon: Wallet },
+      { key: "facilityBills", label: "Rent & Bills", icon: Building2 },
       { key: "assets", label: "Assets", icon: Boxes },
       { key: "cheques", label: "Cheques", icon: Banknote }
     ]
@@ -160,6 +162,7 @@ const SEARCH_KEYWORDS = {
   broadcast: "whatsapp broadcast message",
   broadcastSmsEmail: "sms email broadcast message",
   expenses: "expense cost spending",
+  facilityBills: "rent bill electricity water internet gas godown store utility monthly location facility",
   assets: "asset equipment property",
   cheques: "cheque check bank",
   callNotes: "call notes callback phone",

@@ -273,6 +273,22 @@ const SPECS = [
     ]
   },
   {
+    table: "facility_locations",
+    mobile: "facility_locations",
+    order: 51.5,
+    fields: [f("name"), f("created_at")]
+  },
+  {
+    table: "facility_bills",
+    mobile: "facility_bills",
+    order: 51.6,
+    fields: [
+      f("location_id"), f("location_name"), f("bill_type"), f("period_month"), f("amount_due"), f("amount_paid"),
+      f("status"), f("due_date"), f("paid_date"), f("payment_method"), f("reference_no"), f("note"), f("expense_id"), f("created_at"), f("updated_at")
+    ],
+    refs: { location_id: "facility_locations", expense_id: "expenses" }
+  },
+  {
     table: "non_sale_inventory",
     mobile: "non_sale_inventory",
     order: 52,

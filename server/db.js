@@ -415,6 +415,31 @@ CREATE TABLE IF NOT EXISTS expenses (
   date TIMESTAMP DEFAULT LOCALTIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS facility_locations (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  created_at TIMESTAMP DEFAULT LOCALTIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS facility_bills (
+  id SERIAL PRIMARY KEY,
+  location_id INTEGER REFERENCES facility_locations(id) ON DELETE SET NULL,
+  location_name TEXT NOT NULL DEFAULT '',
+  bill_type VARCHAR(40) NOT NULL,
+  period_month DATE NOT NULL,
+  amount_due NUMERIC(14,2) NOT NULL DEFAULT 0,
+  amount_paid NUMERIC(14,2) NOT NULL DEFAULT 0,
+  status VARCHAR(20) NOT NULL DEFAULT 'unpaid',
+  due_date DATE,
+  paid_date DATE,
+  payment_method VARCHAR(20) DEFAULT 'cash',
+  reference_no TEXT DEFAULT '',
+  note TEXT DEFAULT '',
+  expense_id INTEGER REFERENCES expenses(id) ON DELETE SET NULL,
+  created_at TIMESTAMP DEFAULT LOCALTIMESTAMP,
+  updated_at TIMESTAMP DEFAULT LOCALTIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS cheques (
   id SERIAL PRIMARY KEY,
   cheque_no VARCHAR(40) NOT NULL,
@@ -757,6 +782,12 @@ CREATE INDEX IF NOT EXISTS idx_employee_payrolls_month ON employee_payrolls(mont
 CREATE INDEX IF NOT EXISTS idx_tasks_assigned ON tasks(assigned_to);
 CREATE INDEX IF NOT EXISTS idx_tasks_due_date ON tasks(due_date);
 CREATE INDEX IF NOT EXISTS idx_business_documents_category ON business_documents(category);
+CREATE INDEX IF NOT EXISTS idx_facility_locations_name ON facility_locations(name);
+CREATE INDEX IF NOT EXISTS idx_facility_bills_period ON facility_bills(period_month DESC);
+CREATE INDEX IF NOT EXISTS idx_facility_bills_due ON facility_bills(due_date);
+CREATE INDEX IF NOT EXISTS idx_facility_bills_status ON facility_bills(status);
+CREATE INDEX IF NOT EXISTS idx_facility_bills_location ON facility_bills(location_id);
+CREATE INDEX IF NOT EXISTS idx_facility_bills_expense ON facility_bills(expense_id);
 CREATE INDEX IF NOT EXISTS idx_customer_prices_product ON customer_prices(product_id);
 CREATE INDEX IF NOT EXISTS idx_customer_prices_category ON customer_prices(category_id);
 CREATE INDEX IF NOT EXISTS idx_customers_category ON customers(category_id);

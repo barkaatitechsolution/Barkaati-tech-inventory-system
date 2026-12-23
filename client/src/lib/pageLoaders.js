@@ -22,6 +22,7 @@ export const pageLoaders = {
   completedBills: () => import("../pages/CompletedBills.jsx"),
   callNotes: () => import("../pages/CallNotes.jsx"),
   expenses: () => import("../pages/Expenses.jsx"),
+  facilityBills: () => import("../pages/FacilityBills.jsx"),
   assets: () => import("../pages/Assets.jsx"),
   reports: () => import("../pages/Reports.jsx"),
   units: () => import("../pages/MeasuringUnits.jsx"),
